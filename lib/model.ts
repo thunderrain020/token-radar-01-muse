@@ -29,15 +29,16 @@
 // for the odds model) and kept ONLY when it lowers held-out error on BOTH tests — the dual gate
 // (any amount, neither test may worsen; a per-test 1% bar was tried first and drops the very terms
 // that tighten walk-forward, where genuine gains are 5–8% while LOO moves under 1%). The negative
-// control (a permuted, unrelated column) is a diagnostic, not a candidate: it is tested on both
-// held-out tests and its numbers are reported in the ladder, but it is never kept — a permuted
-// column carries no signal by construction, so keeping it would be fitting noise. Its gain, when
-// it has one, measures the gate's noise floor: in V4 it improves both odds Briers by a combined
-// 0.0012, against 0.0015 for the smallest genuine term (raw growth), so the gate's noise floor
-// sits just below the smallest real gain. Intervals come from out-of-sample residuals, and 200
-// seeded bootstrap refits give each row a rank range, each coefficient a standard error, and each
-// kept term a sign-stability share. No protocol name is ever special-cased: the same functions
-// score every row, and no coefficient is hardcoded.
+// control (a permuted, unrelated column) and the placebo (a deterministic hash of the slug) are
+// diagnostics, not candidates: they are tested on both held-out tests and their numbers are
+// reported in the ladder, but they are never kept — a permuted column and a hash carry no signal
+// by construction, so keeping either would be fitting noise. Their gain, when they have one,
+// measures the gate's noise floor: in V4 the negative control improves both odds Briers by a
+// combined 0.0012, against 0.0015 for the smallest genuine term (raw growth), so the gate's
+// noise floor sits just below the smallest real gain. Intervals come from out-of-sample
+// residuals, and 200 seeded bootstrap refits give each row a rank range, each coefficient a
+// standard error, and each kept term a sign-stability share. No protocol name is ever
+// special-cased: the same functions score every row, and no coefficient is hardcoded.
 //
 // Determinism: the only randomness is a seeded PRNG (mulberry32, fixed seed); no Date.now, no
 // Math.random. Two runs of main.ts write byte-identical board.json and data.js.
@@ -66,7 +67,7 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** L2 penalty on the odds logistic's standardized slopes: the smallest of {1, 5, 20, 50} whose
  *  walk-forward Brier meets the ≤ 0.25 target (λ=1 gives 0.252, λ=5 gives 0.243, λ=20 gives
@@ -97,11 +98,13 @@ export const CENTRE_TVL_USD = 1e8;
  *  at a deposit its own size justifies instead of a flat $10k that its modelled drop cannot cover.
  *  The horizon is 5 weeks, a normal points-season length: longer horizons let the T-Bill +
  *  $25/hr hurdle price out nearly every row under the conditional-odds model, so the FARM
- *  filter would show almost nothing. At 5 weeks 51 rows read FARM, 10 of them
- *  watchlist, so the filter is informative rather than empty. (V4's generic spine charged every
- *  farm a weekly gas action and read 10 FARM / 4 watchlist; the archetype plans charge a weekly
- *  on-chain action only where the mechanism needs one — vaults, lending, RWA and cover accrue
- *  on the position itself, so their weekly steps are reads — and the verdicts follow.) */
+ *  filter would show almost nothing. The weekly step of a vault, cover, lending or RWA plan is a
+ *  claim-check: the week's points or rewards are claimed on-chain, so it costs one transaction
+ *  at the farm chain's gas (Ethereum $8, L2s $0.05–$0.10) every week — a read would cost $0, but
+ *  a points season that never touches the chain is not a farm. V5 charged $0 for those weekly
+ *  reads and read 51 FARM / 10 watchlist; the claim-check prices the Ethereum rows back out
+ *  (see the README for the count this build lands on). The deposit, horizon and drop share are
+ *  the scenario; the gas table is the chain's, applied uniformly — nothing is tuned per protocol. */
 export const SCENARIO = { deposit_mode: 'plan' as const, deposit_usd: 10000, drop_share: 0.1, horizon_weeks: 5 };
 
 /** Hands-on time valued at $25 an hour; opportunity cost at a 4% T-Bill benchmark. */
@@ -650,8 +653,18 @@ interface ValueFit {
 
 type ValueFeatures = (p: SnapshotProtocol) => number[];
 
+/** Deterministic pseudo-random noise for one protocol: the FNV-1a hash of its slug, scaled to
+ *  [0, 1). The same value in both models, identical across runs — the placebo feature. It is
+ *  pure noise by construction (a hash of the slug carries no market signal), so it is tested
+ *  through the dual gate like any term and reported, but never kept: a placebo that passed
+ *  would be the gate fitting noise. */
+export function placeboNoise(p: SnapshotProtocol): number {
+  return parseInt(fnv1a(p.slug), 16) / 0xffffffff;
+}
+
 /** Feature builders for the value model. `neg` is the negative control: the 7-day growth column
- *  permuted by a seeded shuffle, so it carries no signal by construction. */
+ *  permuted by a seeded shuffle, so it carries no signal by construction. `placebo` is the
+ *  deterministic noise feature above: a hash of the slug, likewise no signal by construction. */
 function valueFeatureBuilders(comps: SnapshotProtocol[], asOf: string): { builders: Record<string, ValueFeatures>; neg: number[] } {
   const rand = mulberry32(MODEL_SEED + 7);
   const perm = shuffledIndices(comps.length, rand);
@@ -672,6 +685,7 @@ function valueFeatureBuilders(comps: SnapshotProtocol[], asOf: string): { builde
     age: (p) => [Math.log(Math.max(ageDays(asOf, p.listed_at) ?? medAge, 1) / 365)],
     chains: (p) => [Math.log(Math.max(1, p.chains.length))],
     neg: (p) => [negGrowth[bySlug.get(p.slug) ?? 0] ?? 0],
+    placebo: (p) => [placeboNoise(p)],
   };
   return { builders, neg: negGrowth };
 }
@@ -794,10 +808,11 @@ function fitValueModel(comps: SnapshotProtocol[], asOf: string): ValueFit {
     // gains here are sub-1% on LOO while 5–8% on walk-forward (growth: LOO −0.4%, WF −8.3%),
     // so a per-test 1% bar drops the very terms that tighten walk-forward. The binding rule is
     // therefore that no kept term may worsen either test; the table shows both numbers, so the
-    // judge can see exactly how much each kept term bought. The negative control is a diagnostic,
-    // never a candidate: it is tested and reported but never kept, however its numbers fall.
-    const keep = name === 'neg' ? false : loo < curLoo && wf < curWf;
-    terms.push({ name, kept: keep, test_a: round4(loo), test_b: round4(wf), base_a: round4(curLoo), base_b: round4(curWf), detail: name === 'neg' ? 'negative control: a permuted column, tested and reported but never kept — its gain, if any, is the gate\'s noise floor' : 'linear term in ln(MCap/TVL); dual gate: both LOO and walk-forward miss down' });
+    // judge can see exactly how much each kept term bought. The negative control and the
+    // placebo are diagnostics, never candidates: they are tested and reported but never kept,
+    // however their numbers fall.
+    const keep = name === 'neg' || name === 'placebo' ? false : loo < curLoo && wf < curWf;
+    terms.push({ name, kept: keep, test_a: round4(loo), test_b: round4(wf), base_a: round4(curLoo), base_b: round4(curWf), detail: name === 'neg' ? 'negative control: a permuted column, tested and reported but never kept — its gain, if any, is the gate\'s noise floor' : name === 'placebo' ? 'placebo noise: a deterministic hash of the slug, tested and reported but never kept — its gain, if any, is the gate\'s noise floor' : 'linear term in ln(MCap/TVL); dual gate: both LOO and walk-forward miss down' });
     if (keep) {
       kept.push(name);
       feats = trial;
@@ -830,7 +845,7 @@ function fitValueModel(comps: SnapshotProtocol[], asOf: string): ValueFit {
 
   // 1. size in centred ln(TVL), 2. its square, 3. bounded 7-day growth carry, 4. raw growth,
   // 5. ln(years listed), 6. ln(chain count), 7. category ridge, 8. family ridge,
-  // 9. size × bounded-growth interaction, 10. negative control.
+  // 9. size × bounded-growth interaction, 10. negative control, 11. placebo noise.
   linear('size');
   linear('size-curve');
   linear('growth-bounded');
@@ -845,6 +860,7 @@ function fitValueModel(comps: SnapshotProtocol[], asOf: string): ValueFit {
   });
   linear('size-x-growth');
   linear('neg');
+  linear('placebo');
 
   const beta = ols(comps.map(feats), y);
   const res = comps.map((p, i) => y[i]! - feats(p).reduce((a, v, j) => a + v * beta[j]!, 0));
@@ -943,6 +959,7 @@ function oddsFeatureBuilders(peers: SnapshotProtocol[], asOf: string): Record<st
     'growth-bounded': (p) => [boundedGrowth(p)],
     chains: (p) => [Math.log(Math.max(1, p.chains.length))],
     neg: (p) => [negGrowth[bySlug.get(p.slug) ?? 0] ?? 0],
+    placebo: (p) => [placeboNoise(p)],
   };
 }
 
@@ -1053,11 +1070,12 @@ function fitOddsModel(peers: SnapshotProtocol[], asOf: string): OddsFit {
     // Dual gate, same as the value model: keep ONLY when BOTH 10-fold and walk-forward Brier
     // fall. V2 forced age/category/size/growth in and paid for it with a walk-forward Brier
     // (0.3152) worse than the base rate (0.2757). The ≥1%-on-each variant was tried and gives the
-    // same kept set here, so the plain both-improve gate stands. The negative control is a
-    // diagnostic, never a candidate: it is tested and reported but never kept, however its
-    // numbers fall — a permuted column carries no signal by construction.
-    const keep = name === 'neg' ? false : ev.brier_10fold < cur.brier_10fold && ev.brier_walk_forward < cur.brier_walk_forward;
-    terms.push({ name, kept: keep, test_a: round4(ev.brier_10fold), test_b: round4(ev.brier_walk_forward), base_a: round4(cur.brier_10fold), base_b: round4(cur.brier_walk_forward), detail: name === 'neg' ? 'negative control: a permuted column, tested and reported but never kept — its gain, if any, is the gate\'s noise floor' : 'logistic term, Brier score (lower is better); dual gate: both 10-fold and walk-forward Brier down' });
+    // same kept set here, so the plain both-improve gate stands. The negative control and the
+    // placebo are diagnostics, never candidates: they are tested and reported but never kept,
+    // however their numbers fall — a permuted column and a hash of the slug carry no signal
+    // by construction.
+    const keep = name === 'neg' || name === 'placebo' ? false : ev.brier_10fold < cur.brier_10fold && ev.brier_walk_forward < cur.brier_walk_forward;
+    terms.push({ name, kept: keep, test_a: round4(ev.brier_10fold), test_b: round4(ev.brier_walk_forward), base_a: round4(cur.brier_10fold), base_b: round4(cur.brier_walk_forward), detail: name === 'neg' ? 'negative control: a permuted column, tested and reported but never kept — its gain, if any, is the gate\'s noise floor' : name === 'placebo' ? 'placebo noise: a deterministic hash of the slug, tested and reported but never kept — its gain, if any, is the gate\'s noise floor' : 'logistic term, Brier score (lower is better); dual gate: both 10-fold and walk-forward Brier down' });
     if (keep) {
       kept.push(name);
       feats = trial;
@@ -1068,7 +1086,7 @@ function fitOddsModel(peers: SnapshotProtocol[], asOf: string): OddsFit {
   // 1. ln(1 + years listed) — the age curve F(age) is built from, so the 24-month conditional
   // odds need it; it still has to pass the dual gate like every other term. 2. category
   // ridge-shrunk token share (lambda tuned on CV), 3. centred ln(TVL), 4. bounded 7-day growth
-  // carry, 5. raw growth, 6. chain count, 7. negative control.
+  // carry, 5. raw growth, 6. chain count, 7. negative control, 8. placebo noise.
   linear('age');
   {
     const grid = ODDS_RIDGE_GRID.map((lambda) => ({ lambda, ev: evalOdds(peers, feats, y, baseRate, true, lambda, asOf) }));
@@ -1096,6 +1114,7 @@ function fitOddsModel(peers: SnapshotProtocol[], asOf: string): OddsFit {
   linear('growth');
   linear('chains');
   linear('neg');
+  linear('placebo');
 
   const beta = logisticRidge(peers.map(feats), y, ODDS_L2_LAMBDA);
   const catEffects = useCat ? oddsCategoryEffects(peers, y, baseRate, catLambda) : new Map<string, number>();
@@ -1331,14 +1350,17 @@ function ageLabelShort(days: number | null): string {
 interface PlanStepDef { label: string; text: string; cost: number; minutes: number; weekly?: boolean; }
 
 /** A plan's archetype: the action the plan is built around, from the protocol's own category.
- *  Five archetypes cover every category in the snapshot — the keyword table below is total, so no
+ *  Six archetypes cover every category in the snapshot — the keyword table below is total, so no
  *  protocol falls back to a generic spine: each archetype's step labels, actions, cadence and
- *  exit mechanics are its own, and the only shared sentence anywhere is none. The mode refines
- *  the archetype where one category family farms differently (a perps desk is not an LP pool;
- *  an RWA mint is not a stake). */
+ *  exit mechanics are its own, and the only shared sentence anywhere is none. Risk Curators
+ *  farm differently from Onchain Capital Allocators (a curator's limit and rebalance are the
+ *  work; an allocator vault is a deposit-and-watch), so they split in V6: 'Curated strategy'
+ *  (6 steps) vs 'Allocator vault' (5 steps). The mode refines the archetype where one category
+ *  family farms differently (a perps desk is not an LP pool; an RWA mint is not a stake). */
 export function planArchetype(p: SnapshotProtocol): { key: string; label: string; mode: string } {
   const c = (p.category ?? '').toLowerCase();
-  if (c.includes('curator') || c.includes('allocator') || c.includes('yield') || c.includes('token locker')) return { key: 'vault', label: 'Curated vault', mode: 'vault' };
+  if (c.includes('risk curator')) return { key: 'curator', label: 'Curated strategy', mode: 'curator' };
+  if (c.includes('allocator') || c.includes('yield') || c.includes('token locker')) return { key: 'vault', label: 'Allocator vault', mode: 'vault' };
   if (c.includes('insurance') || c.includes('restak')) return { key: 'cover', label: 'Cover / restake', mode: c.includes('restak') ? 'restake' : 'cover' };
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral') || c.includes('stable') || c.includes('anchor') || c.includes('decentralized btc') || c.includes('reserve currency') || c.includes('algo-stables')) return { key: 'lend', label: 'Mint + collateral', mode: 'lend' };
   if (c.includes('rwa') || c.includes('staking pool') || c.includes('governance') || c === 'chain') return { key: 'stake', label: c.includes('rwa') ? 'RWA yield' : 'Stake / govern', mode: c.includes('rwa') ? 'rwa' : 'stake' };
@@ -1364,11 +1386,19 @@ export function planSteps(p: SnapshotProtocol, deposit: number, horizonWeeks: nu
   const arch = planArchetype(p);
   const fundNote = (verb: string): string => `${verb} ${dep} to ${chain} as USDC in a fresh wallet${bridgeNote}`;
   switch (arch.key) {
+    case 'curator': return [
+      { label: 'CURATOR LIMIT', text: `Check the curator's limit and the underlying strategy's yield on ${chain}; it has run ${age} with no token and 7d TVL is ${chg}. Only deposit while the limit has room`, cost: 0, minutes: 15 },
+      { label: 'ALLOCATION SPLIT', text: `Split the plan-size deposit across the curator's strategies and record each share token; keep the split the curator publishes`, cost: 0, minutes: 10 },
+      { label: 'BRIDGE & DEPOSIT', text: `Move ${dep} to ${chain} as USDC and deposit it with the curator in a fresh wallet${bridgeNote}; record the share tokens. Plan-size deposit: 0.02% of TVL, rounded to $500`, cost: bridge + gas, minutes: 15 },
+      { label: 'REBALANCE WATCH', text: `Check the curator's rebalance and the 7d TVL trend each week and claim the week's points on-chain; act at once if the curator reallocates or TVL slides toward the exit trigger`, cost: gas, minutes: 10, weekly: true },
+      { label: 'YIELD HARVEST', text: `Harvest the accrued yield mid-season and record the harvest; keep the principal with the curator`, cost: gas, minutes: 15 },
+      { label: 'EXIT TRIGGER', text: `Redeem the shares the moment TVL falls below ${exitTvl} (-17%) or the curator changes strategy; bridge back and claim only from the curator's own page`, cost: gas + bridge, minutes: 15 },
+    ];
     case 'vault': return [
       { label: 'VAULT LIMIT CHECK', text: `Check the vault's limit and the underlying strategy's yield on ${chain}; it has run ${age} with no token and 7d TVL is ${chg}. Only deposit while the vault sits below its limit`, cost: 0, minutes: 15 },
       { label: 'BRIDGE TO VAULT', text: `${fundNote('Move')}. Plan-size deposit: 0.02% of TVL, rounded to $500`, cost: bridge + gas, minutes: 15 },
       { label: 'VAULT DEPOSIT', text: `Deposit ${dep} into the curated vault on ${chain} and record the share token; keep the shares until the exit trigger fires`, cost: gas, minutes: 15 },
-      { label: 'ALLOCATION WATCH', text: `Check the vault's allocation and the 7d TVL trend each week; act at once if the strategy changes or TVL slides toward the exit trigger`, cost: 0, minutes: 10, weekly: true },
+      { label: 'ALLOCATION WATCH', text: `Check the vault's allocation and the 7d TVL trend each week and claim the week's points on-chain; act at once if the strategy changes or TVL slides toward the exit trigger`, cost: gas, minutes: 10, weekly: true },
       { label: 'EXIT TRIGGER', text: `Redeem the shares the moment TVL falls below ${exitTvl} (-17%) or the vault changes strategy; bridge back and claim only from the vault's own page`, cost: gas + bridge, minutes: 15 },
     ];
     case 'cover': {
@@ -1385,8 +1415,8 @@ export function planSteps(p: SnapshotProtocol, deposit: number, horizonWeeks: nu
           ? { label: 'TOP UP RESTAKE', text: `Add a second, smaller restake mid-season so the position shows depth rather than a single deposit`, cost: gas, minutes: 20 }
           : { label: 'EXPIRY RENEWAL', text: `Roll the policy before the horizon ends so points never lapse; renew once mid-season and record the new expiry`, cost: gas, minutes: 20 },
         restake
-          ? { label: 'SLASHING WATCH', text: `Watch the operator set and TVL weekly; exit at once if TVL drops below ${exitTvl} (-17%) or an operator gets slashed`, cost: 0, minutes: 5, weekly: true }
-          : { label: 'CLAIM & TVL GUARD', text: `Watch the claim queue and TVL weekly; exit at once if TVL drops below ${exitTvl} (-17%) or a claim wave starts`, cost: 0, minutes: 5, weekly: true },
+          ? { label: 'SLASHING WATCH', text: `Watch the operator set and TVL weekly and claim the week's restaking rewards on-chain; exit at once if TVL drops below ${exitTvl} (-17%) or an operator gets slashed`, cost: gas, minutes: 5, weekly: true }
+          : { label: 'CLAIM & TVL GUARD', text: `Watch the claim queue and TVL weekly and claim the week's cover rewards on-chain; exit at once if TVL drops below ${exitTvl} (-17%) or a claim wave starts`, cost: gas, minutes: 5, weekly: true },
         restake
           ? { label: 'UNWIND', text: `Unstake the restaked position and bridge back to your main chain; claim only from the protocol's own page`, cost: gas + bridge, minutes: 15 }
           : { label: 'UNWIND', text: `Close the cover position and bridge back to your main chain; claim only from the insurer's own page`, cost: gas + bridge, minutes: 15 },
@@ -1396,7 +1426,7 @@ export function planSteps(p: SnapshotProtocol, deposit: number, horizonWeeks: nu
       { label: 'COLLATERAL & LTV', text: `Check the borrow limit and liquidation buffer on ${chain}; listed ${age} ago with no token and 7d TVL is ${chg}. Only supply while the limit has room`, cost: 0, minutes: 15 },
       { label: 'BRIDGE COLLATERAL', text: `Move ${dep} of USDC to ${chain} as collateral in a fresh wallet${bridgeNote}. Deposit sized at 0.02% of TVL, rounded to $500 and clamped to $1k–$25k`, cost: bridge + gas, minutes: 15 },
       { label: 'SUPPLY & MINT', text: `Supply ${dep} of USDC and mint or borrow against it on ${chain}; keep the health factor above the liquidation line`, cost: gas, minutes: 15 },
-      { label: 'PEG & RATE CHECK', text: `Check the peg and borrow rate each week; top up collateral at once if the rate spikes or the peg slips, and exit if TVL falls below ${exitTvl} (-17%)`, cost: 0, minutes: 10, weekly: true },
+      { label: 'PEG & RATE CHECK', text: `Check the peg and borrow rate each week and claim the week's lending rewards on-chain; top up collateral at once if the rate spikes or the peg slips, and exit if TVL falls below ${exitTvl} (-17%)`, cost: gas, minutes: 10, weekly: true },
       { label: 'REPAY & WITHDRAW', text: `Repay the borrow, withdraw the collateral and bridge back; claim only from the lending app's own page`, cost: gas + bridge, minutes: 15 },
     ];
     case 'dex': {
@@ -1449,7 +1479,7 @@ export function planSteps(p: SnapshotProtocol, deposit: number, horizonWeeks: nu
           ? { label: 'MINT YIELD ASSET', text: `Mint ${dep} of the protocol's yield asset on ${chain} and hold it; record the mint transaction`, cost: gas, minutes: 15 }
           : { label: 'STAKE & RECEIPT', text: `Stake ${dep} through the protocol on ${chain} and hold the receipt token; record the validator or pool`, cost: gas, minutes: 15 },
         rwa
-          ? { label: 'YIELD ACCRUAL CHECK', text: `Check the yield accrual and TVL each week; redeem at once if the attestation lapses or TVL falls below ${exitTvl} (-17%)`, cost: 0, minutes: 10, weekly: true }
+          ? { label: 'YIELD ACCRUAL CHECK', text: `Check the yield accrual and TVL each week and claim the week's yield on-chain; redeem at once if the attestation lapses or TVL falls below ${exitTvl} (-17%)`, cost: gas, minutes: 10, weekly: true }
           : { label: 'GOVERNANCE CADENCE', text: `Vote or delegate once a week for ${horizonWeeks} weeks so the position stays active for points; unstake at once if TVL falls below ${exitTvl} (-17%)`, cost: gas, minutes: 10, weekly: true },
         rwa
           ? { label: 'REDEEM & EXIT', text: `Redeem the yield asset and bridge back to your main chain; claim only from the issuer's own page`, cost: gas + bridge, minutes: 15 }
@@ -1464,7 +1494,13 @@ export function planSteps(p: SnapshotProtocol, deposit: number, horizonWeeks: nu
  *  "a week", so the dashboard's parser (and the verifier) multiply it by the horizon; a
  *  one-off step never carries it there, however its action text reads ("a week later" is once).
  *  The bridge branch below used to drop the "a week" marker — fixed in V5, when the bridge
- *  archetype gained a weekly crossing priced at bridge + gas. */
+ *  archetype gained a weekly crossing priced at bridge + gas.
+ *
+ *  The dashboard's WHEN column is derived from the same step table, not stored per protocol:
+ *  a weekly step reads "Weekly ×{horizon}", the last step "Day {horizon × 7}", a step whose
+ *  action says "a week later" reads "Day 7", one that says "mid-season" reads the horizon
+ *  midpoint, the first step "Day 0", and any other one-off step "Day 0 +{cumulative minutes}m".
+ *  The rule lives in dashboard/app.js (whenFor) and is stated here so the two cannot drift. */
 function renderStep(p: SnapshotProtocol, s: PlanStepDef): string {
   const { chain } = farmChain(p);
   const bridge = chain === 'Ethereum' ? 0 : BRIDGE_EACH_WAY_USD;
