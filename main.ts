@@ -26,6 +26,7 @@ const TEXT_MAX_BYTES = 65_536;
 const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
 const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const JPEG_MAGIC = [0xff, 0xd8, 0xff];
 
 /** --name <value> out of the arguments, or the fallback. */
 function arg(name: string, fallback: string): string {
@@ -83,8 +84,9 @@ for (const name of shots) {
   }
   const bytes = readFileSync(join(here, 'screenshots', name));
   const isPng = PNG_MAGIC.every((b, i) => bytes[i] === b);
-  if (!isPng) {
-    process.stderr.write(`token radar: screenshots/${name} is not a PNG\n`);
+  const isJpeg = JPEG_MAGIC.every((b, i) => bytes[i] === b);
+  if (!isPng && !isJpeg) {
+    process.stderr.write(`token radar: screenshots/${name} is neither a PNG nor a JPEG\n`);
     process.exit(1);
   }
   if (bytes.length > SCREENSHOT_CAPS.max_bytes) {

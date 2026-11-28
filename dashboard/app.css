@@ -24,7 +24,7 @@ html { background: var(--bg); }
 body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; line-height: 1.45; }
 .skip { position: absolute; left: -999px; top: 0; background: var(--cyan); color: #04202a; padding: 6px 10px; z-index: 9; }
 .skip:focus { left: 8px; top: 8px; }
-main { max-width: 1240px; margin: 0 auto; padding: 10px 16px 28px; }
+main { max-width: 1240px; margin: 0 auto; padding: 8px 16px 20px; }
 a { color: var(--cyan); text-decoration: none; }
 a:hover { text-decoration: underline; }
 .num, td.num, .kpi b, .stat b { font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -33,8 +33,8 @@ a:hover { text-decoration: underline; }
 .small { font-size: 11px; }
 
 /* header */
-header.top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding: 4px 0 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-h1 { font-size: 21px; margin: 0; letter-spacing: .2px; }
+header.top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding: 2px 0 6px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
 h1 .tick { color: var(--emerald); }
 .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .refit { font-family: var(--mono); font-size: 12px; padding: 5px 10px; border: 1px solid var(--line2); border-radius: 4px; background: var(--card); white-space: nowrap; }
@@ -44,7 +44,7 @@ h1 .tick { color: var(--emerald); }
 
 /* KPI cards */
 .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 8px 0; }
-.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; min-width: 0; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; min-width: 0; }
 .kpi label { display: block; font-size: 10px; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); margin-bottom: 3px; }
 .kpi b { font-size: 16px; display: block; white-space: nowrap; }
 .kpi span { font-size: 11px; color: var(--muted); display: block; }
@@ -52,7 +52,7 @@ h1 .tick { color: var(--emerald); }
 .kpi b.warn { color: var(--amber); }
 
 /* accounting bar */
-.acct { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0 0 6px; }
+.acct { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin: 0 0 5px; }
 .acct .title { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; }
 .bar { display: flex; height: 18px; border-radius: 3px; overflow: hidden; border: 1px solid var(--line); }
 .bar i { display: block; height: 100%; }
@@ -63,14 +63,14 @@ h1 .tick { color: var(--emerald); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 
 /* integrity strip */
-.strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
 .badge { font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line2); color: var(--muted); background: var(--card2); }
 .badge.ok { color: var(--emerald); border-color: rgba(52, 211, 153, .45); }
 .badge.bad { color: var(--rose); border-color: rgba(251, 113, 133, .5); }
 
 /* evidence panel */
-.evidence { display: grid; grid-template-columns: 1.35fr 1.1fr 1fr; gap: 8px; margin-bottom: 8px; }
-.panel { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; min-width: 0; }
+.evidence { display: grid; grid-template-columns: 1.35fr 1.1fr 1fr; gap: 8px; margin-bottom: 6px; }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; min-width: 0; }
 .panel h2 { font-size: 11px; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); margin: 0 0 6px; }
 .panel table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
 .panel th { text-align: left; color: var(--dim); font-weight: 600; padding: 2px 4px 2px 0; border-bottom: 1px solid var(--line); }
@@ -82,7 +82,7 @@ h1 .tick { color: var(--emerald); }
 .panel .note { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
 /* filter bar */
-.filters { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.filters { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 .seg-btns { display: flex; gap: 0; }
 .seg-btns button { background: var(--card2); color: var(--muted); border: 1px solid var(--line2); padding: 5px 10px; font-size: 12px; cursor: pointer; font-family: var(--sans); }
 .seg-btns button:first-child { border-radius: 4px 0 0 4px; }
@@ -106,7 +106,7 @@ input[type="search"] { width: 150px; }
 table.board { width: 100%; border-collapse: collapse; font-size: 12px; }
 table.board th { text-align: left; font-size: 10px; letter-spacing: .5px; text-transform: uppercase; color: var(--dim); padding: 7px 8px; border-bottom: 1px solid var(--line); background: var(--card2); white-space: nowrap; }
 table.board th.num, table.board td.num { text-align: right; }
-table.board td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+table.board td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
 table.board tbody tr { cursor: pointer; }
 table.board tbody tr:hover { background: rgba(34, 211, 238, .05); }
 table.board td.name { white-space: normal; min-width: 170px; }
@@ -122,7 +122,7 @@ table.board td.name .sub2 { font-size: 11px; color: var(--muted); }
 .verdict.SKIP { background: var(--rose-bg); color: var(--rose); }
 .oddsbar { display: inline-block; width: 64px; height: 7px; background: #1f2937; border-radius: 4px; overflow: hidden; vertical-align: middle; margin-right: 6px; }
 .oddsbar i { display: block; height: 100%; background: var(--cyan); }
-.whisk { position: relative; width: 130px; height: 14px; }
+.whisk { position: relative; width: 110px; height: 14px; }
 .whisk .rng { position: absolute; top: 5px; height: 4px; background: #374151; border-radius: 2px; }
 .whisk .mid { position: absolute; top: 3px; height: 8px; background: var(--cyan); border-radius: 2px; opacity: .85; }
 .whisk .dotv { position: absolute; top: 1px; width: 3px; height: 12px; background: #fff; border-radius: 1px; }
@@ -167,6 +167,13 @@ table.matrix td.neg { color: var(--rose); }
 .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
 .step { background: var(--card2); border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; font-size: 11.5px; }
 .step b { color: var(--cyan); }
+/* tabs */
+.tabs { margin: 0 0 6px; }
+.tabs button { min-width: 0; }
+
+/* scatter plot */
+.scat { display: block; width: 100%; height: 100px; margin-top: 6px; }
+.scat .tk { fill: #6b7280; font-size: 9px; font-family: var(--mono); }
+
 footer { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
 footer p { margin: 4px 0; }
-.method { font-family: var(--mono); font-size: 11px; background: var(--card2); border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; margin-top: 8px; white-space: pre-wrap; }
