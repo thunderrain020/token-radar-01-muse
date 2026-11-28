@@ -1,4 +1,4 @@
-/* Token Radar — dark financial terminal. No network, no framework, no images. */
+/* Token Radar — dark terminal. */
 * { box-sizing: border-box; }
 :root {
   --bg: #0b0f17;
@@ -40,7 +40,6 @@ h1 .tick { color: var(--emerald); }
 .refit { font-family: var(--mono); font-size: 12px; padding: 5px 10px; border: 1px solid var(--line2); border-radius: 4px; background: var(--card); white-space: nowrap; }
 .refit.ok { color: var(--emerald); border-color: rgba(52, 211, 153, .5); }
 .refit.bad { color: var(--rose); border-color: rgba(251, 113, 133, .5); }
-.refit.working { color: var(--amber); }
 
 /* KPI cards */
 .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 8px 0; }
@@ -126,7 +125,6 @@ table.board td.name .sub2 { font-size: 11px; color: var(--muted); }
 .whisk .rng { position: absolute; top: 5px; height: 4px; background: #374151; border-radius: 2px; }
 .whisk .mid { position: absolute; top: 3px; height: 8px; background: var(--cyan); border-radius: 2px; opacity: .85; }
 .whisk .dotv { position: absolute; top: 1px; width: 3px; height: 12px; background: #fff; border-radius: 1px; }
-.range-cell { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .more { display: block; width: 100%; padding: 9px; background: var(--card2); border: 0; border-top: 1px solid var(--line); color: var(--cyan); cursor: pointer; font-size: 12px; }
 
 /* detail view */
@@ -164,9 +162,12 @@ table.matrix td.neg { color: var(--rose); }
 .bench { width: 100%; border-collapse: collapse; font-size: 12px; }
 .bench td { padding: 4px 4px; border-bottom: 1px solid var(--line); }
 .bench td:last-child { text-align: right; font-family: var(--mono); white-space: nowrap; }
-.steps { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
-.step { background: var(--card2); border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; font-size: 11.5px; }
-.step b { color: var(--cyan); }
+table.plan { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 4px; }
+table.plan th { text-align: left; color: var(--dim); font-size: 10px; text-transform: uppercase; padding: 3px 6px 3px 0; border-bottom: 1px solid var(--line); }
+table.plan td { padding: 3px 6px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.plan th.num, table.plan td.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+table.plan td:first-child { color: var(--cyan); font-family: var(--mono); }
+table.plan tr.total td { font-weight: 700; border-bottom: 0; color: var(--emerald); }
 /* tabs */
 .tabs { margin: 0 0 6px; }
 .tabs button { min-width: 0; }

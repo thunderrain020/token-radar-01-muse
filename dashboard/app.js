@@ -1,7 +1,4 @@
-// Token Radar dashboard: renders window.RADAR (written by main.ts from the same board) and
-// independently re-fits the model in the browser to verify the board it shows.
-//
-// The odds are the peers' record, not a forecast: the page never says a token will launch.
+// Token Radar: renders window.RADAR; re-fits the model in-browser to verify the board.
 (function () {
   'use strict';
   var R = window.RADAR;
@@ -152,11 +149,9 @@
     var verdict = net > e.hurdle ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
     return { modelledDrop: modelledDrop, chainFees: e.chainFees, net: net, netPerHour: net / e.hours, hours: e.hours, hurdle: e.hurdle, verdict: verdict, econ: e };
   }
-  /** The plan-size deposit for one protocol: 0.02% of TVL, rounded to $500, clamped $1k-$25k. */
   function planDeposit(tvl) {
     return Math.min(25000, Math.max(1000, Math.round(tvl * 0.0002 / 500) * 500));
   }
-  /** The deposit this row is costed at: plan-sized by default, or the slider's flat deposit. */
   function depFor(row) {
     return state.depositMode === 'plan' ? planDeposit(row.tvl_usd) : state.deposit;
   }
@@ -194,7 +189,6 @@
     Object.keys(sums).forEach(function (k) { out[k] = (sums[k].s / sums[k].n) * (sums[k].n / (sums[k].n + lambda)); });
     return out;
   }
-  /** The fitted launch multiple for one protocol, from the browser's own refit. */
   function fittedMultiple(p) {
     if (!REF.beta) return 1;
     var shift = (REF.catEff ? (REF.catEff[p.category || '(none)'] || 0) : 0) + (REF.famEff ? (REF.famEff[familyOf(p.name)] || 0) : 0);
@@ -336,18 +330,24 @@
     if (c.growth) s += ' ' + (c.growth < 0 ? '−' : '+') + ' ' + Math.abs(c.growth).toFixed(2) + '·g7';
     return s;
   }
-  /** Short chain label: the farm chain (first listed), plus a count when there are more. */
   function chainLabel(chains) {
     var c = chains || [];
     if (c.length === 0) return '—';
     return c[0] + (c.length > 1 ? ' +' + (c.length - 1) : '');
   }
-  /** Compact fee: $2, $1.5, $80 — no trailing zeros. */
   function feeStr(n) {
     return '$' + n.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
   }
-  /** Compact log-log scatter: Cap on TVL for traded peers (amber) and board rows (cyan),
-   *  with the fitted line and the P25–P75 band. Pure SVG, no library. */
+  /** Split a step into text + COST + TIME columns. */
+  function splitStep(s) {
+    var m = s.match(/^(.*?)\s*Cost:\s*(.+?)\.?\s+Time:\s*(.+?)\.?$/);
+    if (!m) return { t: s, c: '—', ti: '—' };
+    var am = (m[2].match(/\$[\d.]+/g) || []).reduce(function (a, x) { return a + parseFloat(x.slice(1)); }, 0);
+    var c = '$' + am.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+    if (/week/.test(m[2])) c += '/wk';
+    return { t: m[1], c: c, ti: m[3].replace(' minutes', ' min').replace(' minute', ' min') };
+  }
+  /** Log-log scatter: Cap on TVL, traded peers + board rows, fitted line, P25–P75 band. */
   function scatterSvg() {
     var pts = R.comps.map(function (c) { return { x: Math.log(c.tvl_usd), y: Math.log(c.mcap_usd), k: 0 }; });
     R.rows.forEach(function (r) { pts.push({ x: Math.log(r.tvl_usd), y: Math.log(Math.max(1, r.implied_value_usd)), k: 1 }); });
@@ -484,7 +484,7 @@
       '<div class="note">Cap on TVL, log-log: traded peers (amber), board rows (cyan), fitted line, P25–P75 band. Flat median ×' + R.value.flat.loo + ' LOO / ×' + R.value.flat.walk_forward + ' WF.</div></div>' +
       '<div class="panel"><h2>Token odds — Brier score <span class="badge">oddsLadder()</span></h2><table><tr><th>Term</th><th>10-fold</th><th>Walk-fwd</th><th>Verdict</th></tr>' + oTerms + '</table>' +
       '<h2 style="margin-top:6px">Record behind the odds</h2><table><tr><th>Age</th><th>Peers</th><th>With token</th></tr>' + R.odds.cohorts.map(function (c) { return '<tr><td>' + esc(c.label) + '</td><td class="num">' + c.n + '</td><td class="num">' + c.with_token + ' (' + Math.round(c.pct * 100) + '%)</td></tr>'; }).join('') + '</table>' +
-      '<div class="note">Base rate ' + R.odds.base_rate + ' token-holding peers. The board\'s odds are the 24-month conditional odds from F(age); the Brier scores F itself. The odds are the peers\' record, not a forecast.</div></div>' +
+      '<div class="note">Base rate ' + R.odds.base_rate + ' token-holding peers. Odds are the 24-month conditional odds from F(age); Brier scores F itself. The odds are the peers\' record, not a forecast.</div></div>' +
       '<div class="panel"><h2>Intervals &amp; bootstrap</h2><table>' +
       '<tr><td>P25–P75 · LOO</td><td class="num">' + Math.round(R.coverage.loo_p50 * 100) + '% (target 50%)</td></tr>' +
       '<tr><td>P10–P90 · LOO</td><td class="num">' + Math.round(R.coverage.loo_p80 * 100) + '% (target 80%)</td></tr>' +
@@ -492,7 +492,7 @@
       '<tr><td>P10–P90 · walk-fwd</td><td class="num">' + Math.round(R.coverage.walk_forward_p80 * 100) + '%</td></tr>' +
       '<tr><td>Value coef ± s.e.</td><td class="num">' + R.value.coef.intercept.toFixed(2) + ' ± ' + R.bootstrap.se.value_intercept.toFixed(2) + ' · ' + R.value.coef.size.toFixed(2) + ' ± ' + R.bootstrap.se.value_size.toFixed(2) + '</td></tr>' +
       '<tr><td>Odds coef ± s.e.</td><td class="num">' + R.odds.coef.intercept.toFixed(2) + ' ± ' + R.bootstrap.se.odds_intercept.toFixed(2) + ' · ' + R.odds.coef.age.toFixed(2) + ' ± ' + R.bootstrap.se.odds_age.toFixed(2) + ' · ' + R.odds.coef.size.toFixed(2) + ' ± ' + R.bootstrap.se.odds_size.toFixed(2) + ' · ' + R.odds.coef.growth.toFixed(2) + ' ± ' + R.bootstrap.se.odds_growth.toFixed(2) + '</td></tr>' +
-      '</table><div class="note">Intervals come from out-of-sample residuals; rank ranges (detail view) come from the same ' + R.bootstrap.n + ' bootstrap refits. Sign holds across refits: ' + signTxt + '.</div></div>' +
+      '</table><div class="note">Intervals are out-of-sample; rank ranges (detail view) come from the same ' + R.bootstrap.n + ' bootstrap refits. Sign holds across refits: ' + signTxt + '.</div></div>' +
       '</div>' +
 
       '<div class="tabs seg-btns" id="tabBar">' +
@@ -524,7 +524,7 @@
 
       '<footer><p><b>How to read this board.</b> Implied value = TVL × fitted launch multiple × token odds. The multiple is fitted from ' + R.value.n_comps + ' priced traded peers (ln(MCap/TVL) = ' + valueFormula() + '); the odds are the 24-month conditional odds from F(age), fitted on ' + R.odds.n_peers + ' non-excluded peers. The odds are the peers\' record, not a forecast: the page never says a token will launch.</p>' +
       '<p>' + esc(R.accounting_note) + '</p>' +
-      '<p>Farm verdicts are costed: chain gas and bridge fees, hands-on time at $25/hr, and a 4% T-Bill benchmark over the horizon. FARM beats the T-Bill plus $25/hr net; MARGINAL is positive after fees but below the hurdle; SKIP means the fees exceed the expected drop.</p></footer>';
+      '<p>Farm verdicts are costed: gas + bridge fees, hands-on time at $25/hr, 4% T-Bill over the horizon. FARM beats T-Bill + $25/hr net; MARGINAL is positive after fees but below the hurdle; SKIP means fees exceed the expected drop.</p></footer>';
 
     bindBoard();
   }
@@ -653,6 +653,10 @@
         ? 'Marginal at $' + dep.toLocaleString('en-US') + ' / ' + (state.dropShare * 100).toFixed(1) + '% / ' + state.horizon + ' weeks: positive after fees, but below the T-Bill plus $25/hr hurdle. A bigger deposit or a higher drop share could tip it.'
         : 'Skip at $' + dep.toLocaleString('en-US') + ' / ' + (state.dropShare * 100).toFixed(1) + '% / ' + state.horizon + ' weeks: the chain fees exceed the modelled drop. Revisit if the deposit grows or the chain gets cheaper.';
 
+    var planRows = steps.map(function (s, i) {
+      var p = splitStep(s);
+      return '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(p.t) + '</td><td class="num">' + p.c + '</td><td class="num">' + esc(p.ti) + '</td></tr>';
+    }).join('');
     root.innerHTML =
       '<a class="back" href="#">← Back to the board</a>' +
       '<div class="detail-head"><div><h1>' + esc(row.name) + tierPill(row.tier) + '</h1>' +
@@ -682,7 +686,7 @@
       '<tr class="total"><td>= Implied value</td><td>' + moneyFull(row.implied_value_usd) + '</td></tr>' +
       '</table><div class="note">Kept value terms: ' + esc(valueKeptList()) + '. Rank range ' + row.rank_lo + '–' + row.rank_hi + ' comes from ' + R.bootstrap.n + ' bootstrap refits.</div></div>' +
       '<div class="panel" style="margin-top:8px"><h2>Nearest priced peers — what the market pays per dollar of TVL</h2><table class="peers"><tr><th>Token</th><th>Category</th><th>TVL</th><th>Market cap</th><th>Cap/TVL</th><th>Model</th></tr>' + peersHtml + '</table>' +
-      '<div class="note">Peers are the priced traded protocols nearest in size, same category first. Model is the fitted multiple at that peer\'s TVL.</div></div>' +
+      '<div class="note">Peers nearest in size, same category first; Model is the fitted multiple at that peer\'s TVL.</div></div>' +
       '</div><div>' +
       '<div class="banner ' + v.verdict + '"><b>' + v.verdict + ' — net ' + (v.net >= 0 ? '+' : '') + money(v.net) + ' · ' + (v.netPerHour >= 0 ? '+' : '') + money(v.netPerHour) + '/h</b><p>' + esc(bannerText) + '</p></div>' +
       '<div class="panel"><h2>Net of fees by drop share × deposit (' + state.horizon + ' weeks)</h2>' + matrix +
@@ -699,7 +703,9 @@
       '</div></div>' +
 
       '<div class="panel" style="margin-top:8px"><h2>10-step costed farm plan — $' + planDeposit(row.tvl_usd).toLocaleString('en-US') + ' · ' + R.scenario.horizon_weeks + ' weeks · ' + esc(farmChain(row).chain) + ' <span class="badge">farmPlan()</span></h2>' +
-      '<div class="steps">' + steps.map(function (s, i) { return '<div class="step"><b>' + (i + 1) + '.</b> ' + esc(s) + '</div>'; }).join('') + '</div><div class="note">Steps as costed at the board\'s default scenario (plan-size deposit, ' + R.scenario.horizon_weeks + ' weeks); the verdict, matrix and benchmarks above re-price live when the sliders move.</div></div>' +
+      '<table class="plan"><tr><th class="num">#</th><th>Step</th><th class="num">Cost</th><th class="num">Time</th></tr>' + planRows +
+      '<tr class="total"><td></td><td>Total — 10 steps, costed budget</td><td class="num">' + money(v.chainFees) + '</td><td class="num">' + v.hours.toFixed(1) + 'h</td></tr></table>' +
+      '<div class="note">Step costs/times are per action; the total is the costed budget (see Benchmarks). The verdict, matrix and benchmarks re-price live when the sliders move.</div></div>' +
 
       '<footer><p>The odds are the peers\' record, not a forecast: the page never says a token will launch. Farm verdicts are costed under the current scenario; move the sliders on the board to re-price them.</p></footer>';
   }
