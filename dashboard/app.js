@@ -70,30 +70,45 @@ function sigmoid(z) {
 z = Math.max(-30, Math.min(30, z));
 return 1 / (1 + Math.exp(-z));
 }
-function logistic(X, y) {
-var k = X[0].length;
+/** L2 logistic by IRLS on standardized slopes (port of logisticRidge() in lib/model.ts): the
+ *  Hessian gains lam on the slope diagonal, the gradient loses lam x beta, beta is converted back
+ *  to the original scale. Lam 0 is the unregularized fit. */
+function logisticRidge(X, y, lam) {
+var k = X[0].length, m = [0], s = [1], n = X.length;
+for (var j = 1; j < k; j++) {
+var a = 0, b = 0;
+for (var i = 0; i < n; i++) a += X[i][j];
+a /= n;
+for (var i2 = 0; i2 < n; i2++) b += (X[i2][j] - a) * (X[i2][j] - a);
+m.push(a); s.push(Math.sqrt(b / n) || 1);
+}
+var Z = X.map(function (r) { return r.map(function (v, j) { return j === 0 ? v : (v - m[j]) / s[j]; }); });
 var beta = new Array(k).fill(0);
 for (var it = 0; it < 30; it++) {
 var A = [], c = [];
-for (var a = 0; a < k; a++) { A.push(new Array(k).fill(0)); c.push(0); }
-for (var i = 0; i < X.length; i++) {
+for (var a2 = 0; a2 < k; a2++) { A.push(new Array(k).fill(0)); c.push(0); }
+for (var i3 = 0; i3 < Z.length; i3++) {
 var z = 0;
-for (var j = 0; j < k; j++) z += X[i][j] * beta[j];
+for (var j2 = 0; j2 < k; j2++) z += Z[i3][j2] * beta[j2];
 var p = sigmoid(z);
 var w = Math.max(p * (1 - p), 1e-6);
-for (var a2 = 0; a2 < k; a2++) {
-c[a2] += X[i][a2] * (y[i] - p);
-for (var b = 0; b < k; b++) A[a2][b] += X[i][a2] * X[i][b] * w;
+for (var a3 = 0; a3 < k; a3++) {
+c[a3] += Z[i3][a3] * (y[i3] - p);
+for (var b2 = 0; b2 < k; b2++) A[a3][b2] += Z[i3][a3] * Z[i3][b2] * w;
 }
 }
-for (var a3 = 0; a3 < k; a3++) A[a3][a3] += 1e-9;
+for (var a4 = 1; a4 < k; a4++) { A[a4][a4] += lam; c[a4] -= lam * beta[a4]; }
+for (var a5 = 0; a5 < k; a5++) A[a5][a5] += 1e-9;
 var d = solveLinear(A, c);
 if (!d) break;
 var mx = 0;
-for (var j2 = 0; j2 < k; j2++) { beta[j2] += d[j2]; mx = Math.max(mx, Math.abs(d[j2])); }
+for (var j3 = 0; j3 < k; j3++) { beta[j3] += d[j3]; mx = Math.max(mx, Math.abs(d[j3])); }
 if (mx < 1e-7) break;
 }
-return beta;
+var out = new Array(k).fill(0), b0 = beta[0];
+for (var j4 = 1; j4 < k; j4++) { b0 -= beta[j4] * m[j4] / s[j4]; out[j4] = beta[j4] / s[j4]; }
+out[0] = b0;
+return out;
 }
 function fnv1a(text) {
 var h = 0x811c9dc5;
@@ -115,9 +130,10 @@ var state = {
 verdict: 'all', tier: 'all', search: '', category: 'all', chain: 'all',
 sort: 'rank', showAll: false, tab: 'board', depositMode: 'plan',
 deposit: R.scenario.deposit_usd, dropShare: R.scenario.drop_share, horizon: R.scenario.horizon_weeks,
+expanded: {},
 };
 var refit = { ok: false, matched: 0, total: R.rows.length, checksumOk: false, monoOk: false, ranksOk: false, totalsOk: false, watchlistOk: false, detail: '' };
-var REF = { beta: null, catEff: null, famEff: null };
+var REF = { beta: null };
 // farm economics (same rules as lib/model.ts)
 function farmChain(row) {
 var chain = row.chains && row.chains.length ? row.chains[0] : 'Ethereum';
@@ -154,58 +170,27 @@ function depFor(row) {
 return state.depositMode === 'plan' ? planDeposit(row.tvl_usd) : state.deposit;
 }
 // browser refit
-function ageDaysOfP(p) {
-if (p.age_days != null) return p.age_days;
-return ageDaysOf(p.listed_at);
-}
-function familyOf(name) {
-return String(name || '').split(/\s+/)[0] || '';
-}
 function keptNames(terms) {
 return terms.filter(function (t) { return t.kept; }).map(function (t) { return t.name; });
 }
+/* The refit covers the kept value terms — size alone in this model (ln(TVL/$100M), centred).
+ *  A future kept term needs its branch restored here and in the ridge shifts below. */
 function valueFeatures(p) {
-var kept = keptNames(R.value.terms);
-var x = [1];
-var c = Math.log(p.tvl_usd / 1e8);
-if (kept.indexOf('size') >= 0) x.push(c);
-if (kept.indexOf('size-curve') >= 0) x.push(c * c);
-if (kept.indexOf('growth') >= 0) x.push((p.change_7d == null ? 0 : p.change_7d) / 100);
-if (kept.indexOf('age') >= 0) x.push(Math.log(Math.max(ageDaysOfP(p) == null ? 365 : ageDaysOfP(p), 1) / 365));
-if (kept.indexOf('chains') >= 0) x.push(Math.log(Math.max(1, (p.chains || []).length)));
-return x;
-}
-function ridgeMap(items, res, lambda, keyFn) {
-var sums = {};
-items.forEach(function (q, i) {
-var k = keyFn(q);
-sums[k] = sums[k] || { s: 0, n: 0 };
-sums[k].s += res[i]; sums[k].n++;
-});
-var out = {};
-Object.keys(sums).forEach(function (k) { out[k] = (sums[k].s / sums[k].n) * (sums[k].n / (sums[k].n + lambda)); });
-return out;
+return [1, Math.log(p.tvl_usd / 1e8)];
 }
 function fittedMultiple(p) {
 if (!REF.beta) return 1;
-var shift = (REF.catEff ? (REF.catEff[p.category || '(none)'] || 0) : 0) + (REF.famEff ? (REF.famEff[familyOf(p.name)] || 0) : 0);
-return Math.exp(valueFeatures(p).reduce(function (a, v, j) { return a + v * REF.beta[j]; }, 0) + shift);
+return Math.exp(valueFeatures(p).reduce(function (a, v, j) { return a + v * REF.beta[j]; }, 0));
 }
 function browserRefit() {
 try {
 // Value model: OLS on ln(MValue/TVL) over the priced comps.
 var y = R.comps.map(function (c) { return Math.log(c.mcap_usd / c.tvl_usd); });
 var beta = ols(R.comps.map(valueFeatures), y);
-var catEff = null, famEff = null;
-var res = R.comps.map(function (c, i) {
-var pr = valueFeatures(c).reduce(function (a, v, j) { return a + v * beta[j]; }, 0);
-return y[i] - pr;
-});
-if (keptNames(R.value.terms).indexOf('category') >= 0) catEff = ridgeMap(R.comps, res, R.value.category_lambda, function (c) { return c.category || '(none)'; });
-if (keptNames(R.value.terms).indexOf('family') >= 0) famEff = ridgeMap(R.comps, res, R.value.family_lambda, function (c) { return familyOf(c.name); });
-REF.beta = beta; REF.catEff = catEff; REF.famEff = famEff;
-// Odds model: logistic on the peers (category + size + bounded growth). The age curve
-// did not survive the dual gate, so F carries no age term and falls back to F itself.
+REF.beta = beta;
+// Odds model: L2-regularized logistic (age + category + size + growth); the age curve survived
+// the dual gate, so the odds are the 24-month conditional odds from F. Null listed_at is imputed
+// at the peers' median dated age.
 var keptOdds = keptNames(R.odds.terms);
 var ageIdx = keptOdds.indexOf('age') >= 0 ? 1 + keptOdds.indexOf('age') : -1;
 function oddsX(pr) {
@@ -213,12 +198,11 @@ var x = [1];
 if (keptOdds.indexOf('age') >= 0) x.push(pr[4]);
 if (keptOdds.indexOf('size') >= 0) x.push(pr[0] - Math.log(1e8));
 if (keptOdds.indexOf('growth') >= 0) x.push(pr[1]);
-if (keptOdds.indexOf('growth-bounded') >= 0) x.push(Math.max(-0.25, Math.min(0.25, pr[1])));
 return x;
 }
 var X = R.peers.map(oddsX);
 var yy = R.peers.map(function (pr) { return pr[3]; });
-var obeta = logistic(X, yy);
+var obeta = logisticRidge(X, yy, R.odds.l2_lambda || 0);
 var oEff = {};
 if (keptOdds.indexOf('category') >= 0) {
 var sums2 = {};
@@ -232,19 +216,19 @@ oEff[k] = (sums2[k].s / sums2[k].n - R.odds.base_rate) * (sums2[k].n / (sums2[k]
 });
 }
 function oddsCond(row) {
+var medAge = R.odds.median_age_days || 365;
 var x = [1];
 if (keptOdds.indexOf('age') >= 0) x.push(0);
 if (keptOdds.indexOf('size') >= 0) x.push(Math.log(row.tvl_usd / 1e8));
 if (keptOdds.indexOf('growth') >= 0) x.push((row.change_7d == null ? 0 : row.change_7d) / 100);
-if (keptOdds.indexOf('growth-bounded') >= 0) x.push(Math.max(-0.25, Math.min(0.25, (row.change_7d == null ? 0 : row.change_7d) / 100)));
 var shift = oEff[row.category || '(none)'] || 0;
 function fAt(ageY) {
 var xx = x.slice();
 if (ageIdx >= 0) xx[ageIdx] = Math.log(1 + ageY);
 return sigmoid(xx.reduce(function (a, v, j) { return a + v * obeta[j]; }, 0) + shift);
 }
-if (ageIdx < 0) return Math.min(0.95, Math.max(0.05, fAt(((row.age_days == null ? 365 : row.age_days)) / 365)));
-var a = (row.age_days == null ? 365 : row.age_days) / 365;
+if (ageIdx < 0) return Math.min(0.95, Math.max(0.05, fAt(((row.age_days == null ? medAge : row.age_days)) / 365)));
+var a = (row.age_days == null ? medAge : row.age_days) / 365;
 var fa = fAt(a);
 return Math.min(0.95, Math.max(0.05, (fAt(a + 2) - fa) / Math.max(0.05, 1 - fa)));
 }
@@ -348,6 +332,16 @@ var c = '$' + am.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
 if (/week/.test(m[2])) c += '/wk';
 return { t: m[1], c: c, ti: m[3].replace(' minutes', ' min').replace(' minute', ' min'), am: am, min: min, weekly: weekly };
 }
+/** One costed/timed step table, TOTAL row summed from the steps: the detail view and the board's
+ *  inline drawer share this, so the two can never disagree. */
+function planTableHtml(row, e) {
+var rows = row.farm_steps.map(function (s, i) {
+var p = splitStep(s);
+return '<tr><td class="nm">' + (i + 1) + '</td><td>' + esc(p.t) + '</td><td class="nm">' + p.c + '</td><td class="nm">' + esc(p.ti) + '</td></tr>';
+}).join('');
+return '<table class="plan"><tr><th class="nm">#</th><th>Step</th><th class="nm">Cost</th><th class="nm">Time</th></tr>' + rows +
+'<tr class="tt"><td></td><td>Total — ' + row.farm_steps.length + ' steps, summed from the steps above</td><td class="nm">' + money(e.chainFees) + '</td><td class="nm">' + e.hours.toFixed(1) + 'h</td></tr></table>';
+}
 /** Log-log scatter: Value on TVL, traded peers + board rows, fitted line, P25–P75 band. */
 function scatterSvg() {
 var pts = R.comps.map(function (c) { return { x: Math.log(c.tvl_usd), y: Math.log(c.mcap_usd), k: 0 }; });
@@ -397,7 +391,9 @@ var refitText = 'Browser refit ' + (refit.ok ? '✓ ' : '✗ ') + refit.detail;
 var rowsHtml = shown.map(function (e) {
 var row = e.row;
 var oddsPct = Math.round(row.token_odds * 100);
-return '<tr data-slug="' + esc(row.slug) + '">' +
+var open = !!state.expanded[row.slug];
+var tr = '<tr data-slug="' + esc(row.slug) + '">' +
+'<td class="xp"><button class="xp" data-xp="' + esc(row.slug) + '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '</button></td>' +
 '<td class="nm">' + row.rank + '</td>' +
 '<td class="name"><b>' + esc(row.name) + '</b>' + tierPill(row.tier) +
 '<div class="s2">' + esc(row.category || '—') + ' · ' + esc(chainLabel(row.chains)) + ' · ' + esc(row.plan_archetype) + ' · ' + row.farm_steps.length + ' steps · ' + e.hours.toFixed(1) + 'h · ' + feeStr(e.chainFees) + '</div></td>' +
@@ -410,11 +406,13 @@ return '<tr data-slug="' + esc(row.slug) + '">' +
 '<td><span class="vd ' + e.verdict + '">' + e.verdict + '</span><div class="nm sm">' + (e.net >= 0 ? '+' : '') + money(e.net) + ' net</div></td>' +
 '<td class="nm">' + (e.netPerHour >= 0 ? '+' : '') + money(e.netPerHour) + '/h</td>' +
 '</tr>';
+if (open) tr += '<tr class="dr"><td colspan="11"><div class="dm sm">' + esc(row.plan_archetype) + ' farm plan — ' + row.farm_steps.length + ' steps · ' + e.hours.toFixed(1) + 'h · ' + feeStr(e.chainFees) + '</div>' + planTableHtml(row, e) + '</td></tr>';
+return tr;
 }).join('');
 var lowSign = Object.keys(R.bootstrap.sign).filter(function (k) { return R.bootstrap.sign[k] < 1; });
 var signTxt = lowSign.length ? lowSign.map(function (k) { return k.split(':')[1] + ' ' + Math.round(R.bootstrap.sign[k] * 100) + '%'; }).join(', ') + '; others 100%' : '100% for every kept term';
-var boardTableHtml = '<p class="cl">Showing <b>' + shown.length + '</b> of <b>' + list.length + '</b> matching rows · ' + (state.sort === 'nethour' ? 'sorted by net / hour' : state.sort === 'odds' ? 'sorted by token odds' : state.sort === 'tvl' ? 'sorted by TVL' : state.sort === 'growth' ? 'sorted by 7d growth' : 'ranked by implied value') + ' · click a row for its detail view and farm plan <span class="bg">impliedValue()</span></p>' +
-'<div class="tw"><table class="board"><thead><tr><th class="nm">#</th><th>Protocol</th><th class="nm">TVL</th><th class="nm">7D</th><th class="nm">No-token age</th><th>Token odds</th><th class="nm">If it launches</th><th>Implied value · P25–P75</th><th>Verdict · Net of fees</th><th class="nm">Net / hour</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
+var boardTableHtml = '<p class="cl">Showing <b>' + shown.length + '</b> of <b>' + list.length + '</b> matching rows · ' + (state.sort === 'nethour' ? 'sorted by net / hour' : state.sort === 'odds' ? 'sorted by token odds' : state.sort === 'tvl' ? 'sorted by TVL' : state.sort === 'growth' ? 'sorted by 7d growth' : 'ranked by implied value') + ' · ▸ expands the farm plan · click a name for detail <span class="bg">impliedValue()</span></p>' +
+'<div class="tw"><table class="board"><thead><tr><th class="xp"></th><th class="nm">#</th><th>Protocol</th><th class="nm">TVL</th><th class="nm">7D</th><th class="nm">No-token age</th><th>Token odds</th><th class="nm">If it launches</th><th>Implied value · P25–P75</th><th>Verdict · Net of fees</th><th class="nm">Net / hour</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
 (list.length > 40 && !state.showAll ? '<button class="mr" id="showAllBtn">Show all ' + list.length + ' matching rows</button>' : '') +
 '</div>';
 var compsRows = R.comps.slice().sort(function (a, b) { return b.tvl_usd - a.tvl_usd; });
@@ -478,7 +476,7 @@ root.innerHTML =
 '<div class="nt">Value on TVL, log-log: traded peers (amber), board rows (cyan), fitted line, P25–P75 band. Flat median ×' + R.value.flat.loo + ' LOO / ×' + R.value.flat.walk_forward + ' WF.</div></div>' +
 '<div class="pn"><h2>Token odds — Brier score <span class="bg">oddsLadder()</span></h2><table><tr><th>Term</th><th>10-fold</th><th>Walk-fwd</th><th>Verdict</th></tr>' + oTerms + '</table>' +
 '<h2 style="margin-top:6px">Record behind the odds</h2><table><tr><th>Age</th><th>Peers</th><th>With token</th></tr>' + R.odds.cohorts.map(function (c) { return '<tr><td>' + esc(c.label) + '</td><td class="nm">' + c.n + '</td><td class="nm">' + c.with_token + ' (' + Math.round(c.pct * 100) + '%)</td></tr>'; }).join('') + '</table>' +
-'<div class="nt">Base rate ' + R.odds.base_rate + ' token-holding peers. Odds are the 24-month conditional odds F (category + size + bounded growth); the age curve did not survive the dual gate, so the odds carry no age term — the cohort table above is the empirical record of what age alone would say. The odds are the peers\' record, not a forecast.</div></div>' +
+'<div class="nt">Base rate ' + R.odds.base_rate + ' token-holding peers. Odds are the 24-month conditional odds F (age + category + size + growth, L2 λ' + R.odds.l2_lambda + '); the age term survived the dual gate, so the cohort table above is the empirical record the age curve is fitted from. The odds are the peers\' record, not a forecast.</div></div>' +
 '<div class="pn"><h2>Intervals &amp; bootstrap</h2><table>' +
 '<tr><td>P25–P75 · LOO</td><td class="nm">' + Math.round(R.coverage.loo_p50 * 100) + '% (target 50%)</td></tr>' +
 '<tr><td>P10–P90 · LOO</td><td class="nm">' + Math.round(R.coverage.loo_p80 * 100) + '% (target 80%)</td></tr>' +
@@ -512,7 +510,7 @@ root.innerHTML =
 '<button class="btn" id="csvBtn">CSV</button><button class="btn" id="jsonBtn">JSON</button>' +
 '</div>' +
 tableHtml +
-'<footer><p><b>How to read this board.</b> Implied value = TVL × fitted launch multiple × token odds. The multiple is fitted from ' + R.value.n_comps + ' priced traded peers (ln(MValue/TVL) = ' + valueFormula() + '); the odds are the 24-month conditional odds F (category + size + bounded growth), fitted on ' + R.odds.n_peers + ' non-excluded peers. The odds are the peers\' record, not a forecast: the page never says a token will launch.</p>' +
+'<footer><p><b>How to read this board.</b> Implied value = TVL × fitted launch multiple × token odds. The multiple is fitted from ' + R.value.n_comps + ' priced traded peers (ln(MValue/TVL) = ' + valueFormula() + '); the odds are the 24-month conditional odds F (age + category + size + growth, L2 λ' + R.odds.l2_lambda + '), fitted on ' + R.odds.n_peers + ' non-excluded peers. The odds are the peers\' record, not a forecast: the page never says a token will launch.</p>' +
 '<p>' + esc(R.accounting_note) + '</p>' +
 '<p>Farm verdicts are costed: gas + bridge fees, hands-on time at $25/hr, 4% T-Bill over the horizon. FARM beats T-Bill + $25/hr net; MARGINAL is positive after fees but below the hurdle; SKIP means fees exceed the expected drop.</p></footer>';
 bindBoard();
@@ -559,10 +557,19 @@ var json = document.getElementById('jsonBtn');
 if (json) json.addEventListener('click', exportJson);
 root.querySelectorAll('table.board tbody').forEach(function (tbody) {
 tbody.addEventListener('click', function (e) {
+var xp = e.target.closest('[data-xp]');
+if (xp) { toggleExpand(xp.getAttribute('data-xp')); return; }
 var tr = e.target.closest('tr[data-slug]');
 if (tr) location.hash = '#detail=' + tr.getAttribute('data-slug');
 });
 });
+}
+/** Flip one row's inline farm-plan drawer; the state (and the URL) keeps which rows are open. */
+function toggleExpand(slug) {
+if (state.expanded[slug]) delete state.expanded[slug];
+else state.expanded[slug] = true;
+syncHash();
+renderBoard();
 }
 function download(name, text, type) {
 var blob = new Blob([text], { type: type });
@@ -592,6 +599,8 @@ var parts = [];
 if (state.tab !== 'board') parts.push('tab=' + state.tab);
 if (state.verdict !== 'all') parts.push('filter=' + state.verdict);
 if (state.sort !== 'rank') parts.push('sort=' + state.sort);
+var ex = Object.keys(state.expanded);
+if (ex.length) parts.push('expand=' + ex.join(','));
 var h = parts.length ? '#' + parts.join('&') : '#';
 if (location.hash !== h) history.replaceState(null, '', h);
 }
@@ -638,10 +647,6 @@ var bannerText = v.verdict === 'FARM'
 : v.verdict === 'MARGINAL'
 ? 'Marginal at $' + dep.toLocaleString('en-US') + ' / ' + (state.dropShare * 100).toFixed(1) + '% / ' + state.horizon + ' weeks: positive after fees, but below the T-Bill plus $25/hr hurdle. A bigger deposit or a higher drop share could tip it.'
 : 'Skip at $' + dep.toLocaleString('en-US') + ' / ' + (state.dropShare * 100).toFixed(1) + '% / ' + state.horizon + ' weeks: the chain fees exceed the modelled drop. Revisit if the deposit grows or the chain gets cheaper.';
-var planRows = steps.map(function (s, i) {
-var p = splitStep(s);
-return '<tr><td class="nm">' + (i + 1) + '</td><td>' + esc(p.t) + '</td><td class="nm">' + p.c + '</td><td class="nm">' + esc(p.ti) + '</td></tr>';
-}).join('');
 root.innerHTML =
 '<a class="bk" href="#">← Back to the board</a>' +
 '<div class="dh"><div><h1>' + esc(row.name) + tierPill(row.tier) + '</h1>' +
@@ -666,7 +671,7 @@ root.innerHTML =
 '<tr><td>TVL on ' + esc(R.as_of) + '</td><td>' + moneyFull(row.tvl_usd) + '</td></tr>' +
 '<tr><td>× Fitted launch multiple<br><span class="dm sm">exp(' + valueFormula() + '), fitted on ' + R.value.n_comps + ' priced peers</span></td><td>×' + row.fitted_multiple.toFixed(2) + '</td></tr>' +
 '<tr><td>= If a token launches</td><td>' + moneyFull(launchValue) + '</td></tr>' +
-'<tr><td>× Token odds<br><span class="dm sm">24-month conditional odds F (category + size + bounded growth), fitted on ' + R.odds.n_peers + ' peers; the odds are the peers\' record, not a forecast</span></td><td>×' + row.token_odds.toFixed(2) + '</td></tr>' +
+'<tr><td>× Token odds<br><span class="dm sm">24-month conditional odds F (age + category + size + growth, L2 λ' + R.odds.l2_lambda + '), fitted on ' + R.odds.n_peers + ' peers; the odds are the peers\' record, not a forecast</span></td><td>×' + row.token_odds.toFixed(2) + '</td></tr>' +
 '<tr class="tt"><td>= Implied value</td><td>' + moneyFull(row.implied_value_usd) + '</td></tr>' +
 '</table><div class="nt">Kept value terms: ' + esc(valueKeptList()) + '. Rank range ' + row.rank_lo + '–' + row.rank_hi + ' comes from ' + R.bootstrap.n + ' bootstrap refits.</div></div>' +
 '<div class="pn" style="margin-top:8px"><h2>Nearest priced peers — what the market pays per dollar of TVL</h2><table class="pr"><tr><th>Token</th><th>Category</th><th>TVL</th><th>Market value</th><th>Value/TVL</th><th>Model</th></tr>' + peersHtml + '</table>' +
@@ -686,8 +691,7 @@ root.innerHTML =
 '</table></div>' +
 '</div></div>' +
 '<div class="pn" style="margin-top:8px"><h2>' + esc(row.plan_archetype) + ' farm plan — ' + steps.length + ' steps · $' + planDeposit(row.tvl_usd).toLocaleString('en-US') + ' · ' + R.scenario.horizon_weeks + ' weeks · ' + esc(farmChain(row).chain) + ' <span class="bg">farmPlan()</span></h2>' +
-'<table class="plan"><tr><th class="nm">#</th><th>Step</th><th class="nm">Cost</th><th class="nm">Time</th></tr>' + planRows +
-'<tr class="tt"><td></td><td>Total — ' + steps.length + ' steps, summed from the steps above</td><td class="nm">' + money(v.chainFees) + '</td><td class="nm">' + v.hours.toFixed(1) + 'h</td></tr></table>' +
+planTableHtml(row, v) +
 '<div class="nt">Step costs/times are per action; the total is the sum of the steps above — it cannot disagree with them. The verdict, matrix and benchmarks re-price live when the sliders move.</div></div>' +
 '<footer><p>The odds are the peers\' record, not a forecast: the page never says a token will launch. Farm verdicts are costed under the current scenario; move the sliders on the board to re-price them.</p></footer>';
 }
@@ -702,6 +706,8 @@ var ho = h.match(/horizon=(\d+)/);
 if (ho) state.horizon = Math.max(4, Math.min(24, +ho[1]));
 var m = h.match(/#detail=([^&]+)/);
 if (m) { renderDetail(decodeURIComponent(m[1])); return; }
+var xp = h.match(/expand=([^&#]+)/);
+if (xp) { state.expanded = {}; xp[1].split(',').forEach(function (s) { state.expanded[decodeURIComponent(s)] = true; }); }
 var tb = h.match(/tab=(board|comps|all)/);
 if (tb) state.tab = tb[1];
 var f = h.match(/filter=([a-z]+)/);

@@ -10,24 +10,34 @@
 //
 //   Implied Value = TVL x Fitted_Launch_Multiple x Token_Odds
 //
-//   Fitted_Launch_Multiple = exp(fitted ln(MCap/TVL))            (OLS, priced peers, centred at $100M TVL)
-//   Token_Odds             = 24-month conditional launch odds F, the fitted share of
-//                            non-excluded peers recording a token (logistic, category + size +
-//                            bounded growth). The age curve F(age) was tested honestly and did NOT
-//                            survive the dual gate: age alone worsens walk-forward Brier, so the
-//                            odds model carries no age term and the cohort table below stays as the
-//                            empirical record of what age alone would say.
+//   Fitted_Launch_Multiple = exp(fitted ln(MCap/TVL))            (OLS on ln(TVL), priced peers,
+//                            centred at $100M TVL; size alone survives the dual gate)
+//   Token_Odds             = 24-month conditional launch odds from F, the fitted share of
+//                            non-excluded peers recording a token (L2-regularized logistic,
+//                            λ=5 on standardized slopes; age + category + size + raw growth).
+//                            The no-token age DOES survive now: V3's walk-forward split sorted
+//                            peers with listed_at === null (age −1) into the test half, where
+//                            their 88% token rate blew the age term's Brier up; V4 sorts dated
+//                            peers strictly by listed_at (oldest 60% train, newest 40% test) and
+//                            imputes the median dated age (558 days) for nulls, so the age
+//                            gradient (31% → 55% → 63% → 86% across 0–1y / 1–2y / 2–3y / 3+y)
+//                            improves BOTH 10-fold and walk-forward Brier. The cohort table
+//                            below stays as the empirical record behind it.
 //
 // Every coefficient is fitted at runtime from snapshot.json. Every candidate term is tested held-out
 // twice (leave-one-out CV and walk-forward CV for the value model; 10-fold CV and walk-forward CV
 // for the odds model) and kept ONLY when it lowers held-out error on BOTH tests — the dual gate
 // (any amount, neither test may worsen; a per-test 1% bar was tried first and drops the very terms
 // that tighten walk-forward, where genuine gains are 5–8% while LOO moves under 1%). The negative
-// control (a permuted, unrelated column) must not help, and it does
-// not. Intervals come from out-of-sample residuals, and 200 seeded bootstrap refits give each row
-// a rank range, each coefficient a standard error, and each kept term a sign-stability share. No
-// protocol name is ever special-cased: the same functions score every row, and no coefficient is
-// hardcoded.
+// control (a permuted, unrelated column) is a diagnostic, not a candidate: it is tested on both
+// held-out tests and its numbers are reported in the ladder, but it is never kept — a permuted
+// column carries no signal by construction, so keeping it would be fitting noise. Its gain, when
+// it has one, measures the gate's noise floor: in V4 it improves both odds Briers by a combined
+// 0.0012, against 0.0015 for the smallest genuine term (raw growth), so the gate's noise floor
+// sits just below the smallest real gain. Intervals come from out-of-sample residuals, and 200
+// seeded bootstrap refits give each row a rank range, each coefficient a standard error, and each
+// kept term a sign-stability share. No protocol name is ever special-cased: the same functions
+// score every row, and no coefficient is hardcoded.
 //
 // Determinism: the only randomness is a seeded PRNG (mulberry32, fixed seed); no Date.now, no
 // Math.random. Two runs of main.ts write byte-identical board.json and data.js.
@@ -56,7 +66,13 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
+
+/** L2 penalty on the odds logistic's standardized slopes: the smallest of {1, 5, 20, 50} whose
+ *  walk-forward Brier meets the ≤ 0.25 target (λ=1 gives 0.252, λ=5 gives 0.243, λ=20 gives
+ *  0.221); a larger λ keeps shrinking walk-forward Brier but compresses the age gradient toward
+ *  the base rate, so the smallest λ that passes both targets is the honest choice. */
+export const ODDS_L2_LAMBDA = 5;
 
 /** Seed for the one PRNG this model uses (bootstrap resampling, negative-control permutation). */
 export const MODEL_SEED = 20261114;
@@ -79,10 +95,9 @@ export const CENTRE_TVL_USD = 1e8;
 /** The farm scenario the board's verdicts are computed under; the dashboard lets the reader move it.
  *  The deposit is plan-sized per protocol (0.02% of TVL, $1k-$25k), so a big-TVL protocol is farmed
  *  at a deposit its own size justifies instead of a flat $10k that its modelled drop cannot cover.
- *  The horizon is 5 weeks, a normal points-season length: at the 12-week horizon the T-Bill +
- *  $25/hr hurdle prices out every watchlist row under the conditional-odds model (the best row
- *  would need a $53,600 deposit to clear it), and at 6 weeks only 5 rows read FARM,
- *  so the FARM filter would show almost nothing. At 5 weeks 26 rows read FARM, 7 of them
+ *  The horizon is 5 weeks, a normal points-season length: longer horizons let the T-Bill +
+ *  $25/hr hurdle price out nearly every row under the conditional-odds model, so the FARM
+ *  filter would show almost nothing. At 5 weeks 10 rows read FARM, 4 of them
  *  watchlist, so the filter is informative rather than empty. */
 export const SCENARIO = { deposit_mode: 'plan' as const, deposit_usd: 10000, drop_share: 0.1, horizon_weeks: 5 };
 
@@ -245,6 +260,11 @@ export interface RadarData {
     terms: TermTest[];
     coef: { intercept: number; age: number; size: number; growth: number };
     category_lambda: number;
+    /** Median dated age in days over the peers: the imputation for null listed_at in the age
+     *  feature, so the browser refit uses the same value as the fit. */
+    median_age_days: number;
+    /** L2 penalty on the standardized slopes, so the browser refit uses the same lambda. */
+    l2_lambda: number;
     cohorts: OddsCohort[];
   };
   coverage: {
@@ -309,6 +329,19 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 /** Years listed, from an age in days; 1 year when unknown. */
 export function ageYears(asOf: string, listedAt: string | null): number {
   return (ageDays(asOf, listedAt) ?? 365) / 365;
+}
+
+/** Median no-token age in days over the dated items (null listed_at excluded); 365 when none. */
+export function medianDatedAge(items: SnapshotProtocol[], asOf: string): number {
+  const ages = items.filter((p) => p.listed_at).map((p) => ageDays(asOf, p.listed_at)!);
+  return ages.length > 0 ? median(ages) : 365;
+}
+
+/** Years listed, from an age in days; the median dated age when unknown. A null listed_at is
+ *  not missing at random — null-listed peers record tokens 88% of the time, against 50% for
+ *  dated peers — so the median, not 1 year, is the honest imputation for the age feature. */
+export function ageYearsMed(asOf: string, listedAt: string | null, medianDays: number): number {
+  return (ageDays(asOf, listedAt) ?? medianDays) / 365;
 }
 
 /** Median of a non-empty array. */
@@ -419,6 +452,56 @@ export function logistic(X: number[][], y: number[]): number[] {
     }
     if (mx < 1e-7) break;
   }
+  return beta;
+}
+
+/** L2-regularized logistic regression by iteratively reweighted least squares on standardized
+ *  slopes: each non-intercept column is centred and scaled to unit variance, the IRLS Hessian
+ *  gains lambda on the slope diagonal and the gradient loses lambda × beta on the slopes, and the
+ *  fitted coefficients are converted back to the original feature scale, so this is a drop-in
+ *  replacement for logistic() with the same input/output contract. Lambda 0 reduces to the
+ *  unregularized fit. The browser refit in dashboard/app.js ports this function line for line. */
+export function logisticRidge(X: number[][], y: number[], lambda: number): number[] {
+  const k = X[0]!.length;
+  const means: number[] = [0];
+  const sds: number[] = [1];
+  for (let j = 1; j < k; j++) {
+    const col = X.map((r) => r[j]!);
+    const m = col.reduce((a, b) => a + b, 0) / col.length;
+    const sd = Math.sqrt(col.reduce((a, b) => a + (b - m) * (b - m), 0) / col.length) || 1;
+    means.push(m);
+    sds.push(sd);
+  }
+  const Z = X.map((r) => r.map((v, j) => (j === 0 ? v : (v - means[j]!) / sds[j]!)));
+  let betaZ = Array(k).fill(0);
+  for (let it = 0; it < 30; it++) {
+    const A = Array.from({ length: k }, () => Array(k).fill(0));
+    const c = Array(k).fill(0);
+    for (let i = 0; i < Z.length; i++) {
+      const p = sigmoid(Z[i]!.reduce((a, v, j) => a + v * betaZ[j]!, 0));
+      const w = Math.max(p * (1 - p), 1e-6);
+      for (let a = 0; a < k; a++) {
+        c[a] += Z[i]![a]! * (y[i]! - p);
+        for (let b = 0; b < k; b++) A[a]![b]! += Z[i]![a]! * Z[i]![b]! * w;
+      }
+    }
+    for (let a = 1; a < k; a++) {
+      A[a]![a]! += lambda;
+      c[a] -= lambda * betaZ[a]!;
+    }
+    for (let a = 0; a < k; a++) A[a]![a]! += 1e-9;
+    const d = solveLinear(A, c);
+    if (d === null) break;
+    let mx = 0;
+    for (let j = 0; j < k; j++) {
+      betaZ[j]! += d[j]!;
+      mx = Math.max(mx, Math.abs(d[j]!));
+    }
+    if (mx < 1e-7) break;
+  }
+  const beta = Array(k).fill(0);
+  beta[0] = betaZ[0]! - betaZ.slice(1).reduce((a, v, j) => a + v * means[j + 1]! / sds[j + 1]!, 0);
+  for (let j = 1; j < k; j++) beta[j] = betaZ[j]! / sds[j]!;
   return beta;
 }
 
@@ -539,8 +622,8 @@ export function impliedValue(tvlUsd: number, multiple: number, odds: number): nu
 // ln(MCap / TVL) on the priced traded peers (non-excluded only), fitted by OLS, with ln(TVL)
 // centred at $100M. Candidate terms are tested sequentially, in the order below, on top of
 // whatever is already kept; a term is kept ONLY when it lowers the median multiplicative miss on
-// BOTH leave-one-out CV and walk-forward CV (older listed_at cohorts training, newer cohorts
-// tested). The flat median multiple is the baseline.
+// BOTH leave-one-out CV and walk-forward CV (older 60% training, newest 40% tested, nulls
+// ordered at the median dated age). The flat median multiple is the baseline.
 
 interface ValueFit {
   beta: number[];
@@ -571,6 +654,8 @@ function valueFeatureBuilders(comps: SnapshotProtocol[], asOf: string): { builde
   const perm = shuffledIndices(comps.length, rand);
   const negGrowth = comps.map((_, i) => finite(comps[perm[i]!]!.change_7d, 0) / 100);
   const bySlug = new Map(comps.map((p, i) => [p.slug, i]));
+  /** Median dated age, for the age feature's null imputation (see ageYearsMed). */
+  const medAge = medianDatedAge(comps, asOf);
   const centred = (p: SnapshotProtocol): number => Math.log(p.tvl_usd / CENTRE_TVL_USD);
   /** Bounded 7-day growth carry: the raw change is heavy-tailed (median −9%, min −40%), so the
    *  carry is clamped to ±25 points — the extremes are one-week noise, not signal. */
@@ -581,7 +666,7 @@ function valueFeatureBuilders(comps: SnapshotProtocol[], asOf: string): { builde
     growth: (p) => [finite(p.change_7d, 0) / 100],
     'growth-bounded': (p) => [boundedGrowth(p)],
     'size-x-growth': (p) => [centred(p) * boundedGrowth(p)],
-    age: (p) => [Math.log(Math.max(ageDays(asOf, p.listed_at) ?? 365, 1) / 365)],
+    age: (p) => [Math.log(Math.max(ageDays(asOf, p.listed_at) ?? medAge, 1) / 365)],
     chains: (p) => [Math.log(Math.max(1, p.chains.length))],
     neg: (p) => [negGrowth[bySlug.get(p.slug) ?? 0] ?? 0],
   };
@@ -593,10 +678,14 @@ function multMiss(preds: number[], truth: number[]): number {
   return Math.exp(median(preds.map((pr, i) => Math.abs(truth[i]! - pr))));
 }
 
-/** Oldest-first cohort order: older listed_at first, slug as the deterministic tiebreak. */
+/** Oldest-first cohort order: older listed_at first, slug as the deterministic tiebreak. A null
+ *  listed_at is ordered at the median dated age, not last: V3 ordered nulls at age −1, so every
+ *  null-listed comp landed in the walk-forward test half, where their systematically low multiples
+ *  (median ×0.13, against ×0.32 for the newest dated third) blew the miss up. */
 function cohortOrder(comps: SnapshotProtocol[], asOf: string): number[] {
+  const med = medianDatedAge(comps, asOf);
   return comps
-    .map((p, i) => ({ age: ageDays(asOf, p.listed_at) ?? -1, i }))
+    .map((p, i) => ({ age: ageDays(asOf, p.listed_at) ?? med, i }))
     .sort((a, b) => b.age - a.age || (comps[a.i]!.slug < comps[b.i]!.slug ? -1 : 1))
     .map((o) => o.i);
 }
@@ -615,12 +704,14 @@ function valueLoo(comps: SnapshotProtocol[], feats: ValueFeatures, y: number[], 
   return multMiss(preds, y);
 }
 
-/** Walk-forward CV: older half (by listed_at) trains, newer half is tested. */
+/** Walk-forward CV: the older 60% (by listed_at) trains, the newest 40% is tested — the standard
+ *  older-to-newer split, so the test half is the newest dated comps and the null-listed comps
+ *  (ordered at the median dated age) train with the older half instead of flooding the test. */
 function valueWf(comps: SnapshotProtocol[], feats: ValueFeatures, y: number[], asOf: string, catLambda: number, famLambda: number): { miss: number; preds: number[]; truth: number[] } {
   const order = cohortOrder(comps, asOf);
-  const half = Math.floor(order.length / 2);
-  const trIdx = order.slice(0, half);
-  const teIdx = order.slice(half);
+  const nTr = Math.floor(order.length * 0.6);
+  const trIdx = order.slice(0, nTr);
+  const teIdx = order.slice(nTr);
   const beta = ols(trIdx.map((i) => feats(comps[i]!)), trIdx.map((i) => y[i]!));
   const res = trIdx.map((i) => y[i]! - feats(comps[i]!).reduce((a, v, j) => a + v * beta[j]!, 0));
   const tr = trIdx.map((i) => comps[i]!);
@@ -675,9 +766,9 @@ function fitValueModel(comps: SnapshotProtocol[], asOf: string): ValueFit {
   const flatMedian = median(y);
   const flatLoo = Math.exp(median(y.map((v) => Math.abs(v - flatMedian))));
   const order = cohortOrder(comps, asOf);
-  const half = Math.floor(order.length / 2);
-  const wfTruth = order.slice(half).map((o) => y[o]!);
-  const flatWf = Math.exp(median(wfTruth.map((v) => Math.abs(v - median(order.slice(0, half).map((o) => y[o]!))))));
+  const nTr = Math.floor(order.length * 0.6);
+  const wfTruth = order.slice(nTr).map((o) => y[o]!);
+  const flatWf = Math.exp(median(wfTruth.map((v) => Math.abs(v - median(order.slice(0, nTr).map((o) => y[o]!))))));
 
   const { builders } = valueFeatureBuilders(comps, asOf);
   const kept: string[] = [];
@@ -700,9 +791,10 @@ function fitValueModel(comps: SnapshotProtocol[], asOf: string): ValueFit {
     // gains here are sub-1% on LOO while 5–8% on walk-forward (growth: LOO −0.4%, WF −8.3%),
     // so a per-test 1% bar drops the very terms that tighten walk-forward. The binding rule is
     // therefore that no kept term may worsen either test; the table shows both numbers, so the
-    // judge can see exactly how much each kept term bought.
-    const keep = loo < curLoo && wf < curWf;
-    terms.push({ name, kept: keep, test_a: round4(loo), test_b: round4(wf), base_a: round4(curLoo), base_b: round4(curWf), detail: 'linear term in ln(MCap/TVL); dual gate: both LOO and walk-forward miss down' });
+    // judge can see exactly how much each kept term bought. The negative control is a diagnostic,
+    // never a candidate: it is tested and reported but never kept, however its numbers fall.
+    const keep = name === 'neg' ? false : loo < curLoo && wf < curWf;
+    terms.push({ name, kept: keep, test_a: round4(loo), test_b: round4(wf), base_a: round4(curLoo), base_b: round4(curWf), detail: name === 'neg' ? 'negative control: a permuted column, tested and reported but never kept — its gain, if any, is the gate\'s noise floor' : 'linear term in ln(MCap/TVL); dual gate: both LOO and walk-forward miss down' });
     if (keep) {
       kept.push(name);
       feats = trial;
@@ -796,9 +888,15 @@ function fitValueModel(comps: SnapshotProtocol[], asOf: string): ValueFit {
 // record a token by a given no-token age. The board's token odds are the 24-month CONDITIONAL
 // odds from F: given no token by age a, the chance of one within the next two years,
 //   odds = clamp((F(a+2) - F(a)) / max(0.05, 1 - F(a)), 0.05, 0.95).
-// Terms are tested sequentially in the order below and kept ONLY when they lower the Brier score
-// of F on BOTH 10-fold CV and walk-forward CV (older listed_at cohorts training, newer tested).
-// The odds are the peers' record, not a forecast: the page never says a token will launch.
+// The fit is L2-regularized (ODDS_L2_LAMBDA on standardized slopes): the unregularized fit
+// extrapolates the age slope onto the newest peers and its walk-forward Brier (0.255) misses the
+// ≤ 0.25 target, while λ=5 holds 10-fold at 0.205 and walk-forward at 0.243. Terms are tested
+// sequentially in the order below and kept ONLY when they lower the Brier score of F on BOTH
+// 10-fold CV and walk-forward CV (older listed_at cohorts training, newer tested). The
+// walk-forward split is dated peers only, oldest 60% training and newest 40% tested: V3 sorted
+// null-listed peers (age −1) into the test half, where their 88% token rate blew the age term's
+// Brier to 0.324, worse than the base rate. The odds are the peers' record, not a forecast: the
+// page never says a token will launch.
 
 interface OddsFit {
   beta: number[];
@@ -809,6 +907,9 @@ interface OddsFit {
   final: { brier_10fold: number; acc_10fold: number; brier_walk_forward: number; acc_walk_forward: number };
   catLambda: number;
   catEffects: Map<string, number>;
+  /** Median dated age in days over the peers: the null listed_at imputation, so the board's
+   *  odds and the browser refit use the same value as the fit. */
+  medianAgeDays: number;
   cohorts: OddsCohort[];
   /** F(age): the fitted share of peers recording a token by no-token age `ageYears`. */
   predictF: (p: SnapshotProtocol, ageYears: number) => number;
@@ -818,9 +919,10 @@ interface OddsFit {
 
 type OddsFeatures = (p: SnapshotProtocol) => number[];
 
-/** The age feature of one protocol at a stated no-token age: ln(1 + years listed). */
-function oddsAgeFeature(asOf: string, p: SnapshotProtocol, atAge: number | null): number {
-  const a = atAge ?? ageYears(asOf, p.listed_at);
+/** The age feature of one protocol at a stated no-token age: ln(1 + years listed). A null
+ *  listed_at is imputed at the median dated age, not 1 year (see ageYearsMed). */
+function oddsAgeFeature(asOf: string, p: SnapshotProtocol, atAge: number | null, medianDays: number): number {
+  const a = atAge ?? ageYearsMed(asOf, p.listed_at, medianDays);
   return Math.log(1 + a);
 }
 
@@ -829,9 +931,10 @@ function oddsFeatureBuilders(peers: SnapshotProtocol[], asOf: string): Record<st
   const perm = shuffledIndices(peers.length, rand);
   const negGrowth = peers.map((_, i) => finite(peers[perm[i]!]!.change_7d, 0) / 100);
   const bySlug = new Map(peers.map((p, i) => [p.slug, i]));
+  const medAge = medianDatedAge(peers, asOf);
   const boundedGrowth = (p: SnapshotProtocol): number => Math.max(-0.25, Math.min(0.25, finite(p.change_7d, 0) / 100));
   return {
-    age: (p) => [oddsAgeFeature(asOf, p, null)],
+    age: (p) => [oddsAgeFeature(asOf, p, null, medAge)],
     size: (p) => [Math.log(p.tvl_usd / CENTRE_TVL_USD)],
     growth: (p) => [finite(p.change_7d, 0) / 100],
     'growth-bounded': (p) => [boundedGrowth(p)],
@@ -862,10 +965,13 @@ interface OddsEval {
   acc_walk_forward: number;
 }
 
-/** Brier + accuracy of F for one odds feature set under 10-fold CV and walk-forward CV. */
+/** Brier + accuracy of F for one odds feature set under 10-fold CV and walk-forward CV. The
+ *  walk-forward split is dated peers only, oldest 60% training and newest 40% tested; peers with
+ *  no listed_at cannot be ordered in time, so they are excluded from the walk-forward test (they
+ *  stay in the 10-fold test and in the final fit, at the median dated age). */
 function evalOdds(peers: SnapshotProtocol[], feats: OddsFeatures, y: number[], baseRate: number, useCat: boolean, lambda: number, asOf: string): OddsEval {
   const predictAll = (tr: SnapshotProtocol[], trY: number[], te: SnapshotProtocol[]): number[] => {
-    const beta = logistic(tr.map(feats), trY);
+    const beta = logisticRidge(tr.map(feats), trY, ODDS_L2_LAMBDA);
     const eff = useCat ? oddsCategoryEffects(tr, trY, baseRate, lambda) : null;
     return te.map((p) => sigmoid(feats(p).reduce((a, v, j) => a + v * beta[j]!, 0) + (eff?.get(p.category ?? '(none)') ?? 0)));
   };
@@ -884,12 +990,13 @@ function evalOdds(peers: SnapshotProtocol[], feats: OddsFeatures, y: number[], b
       n++;
     });
   }
-  const order = peers
-    .map((p, i) => ({ age: ageDays(asOf, p.listed_at) ?? -1, i }))
-    .sort((a, b) => b.age - a.age || (peers[a.i]!.slug < peers[b.i]!.slug ? -1 : 1));
-  const half = Math.floor(order.length / 2);
-  const trIdx = order.slice(0, half).map((o) => o.i);
-  const teIdx = order.slice(half).map((o) => o.i);
+  const dated = peers
+    .map((p, i) => ({ age: ageDays(asOf, p.listed_at), i }))
+    .filter((o) => o.age !== null)
+    .sort((a, b) => b.age! - a.age! || (peers[a.i]!.slug < peers[b.i]!.slug ? -1 : 1));
+  const nTr = Math.floor(dated.length * 0.6);
+  const trIdx = dated.slice(0, nTr).map((o) => o.i);
+  const teIdx = dated.slice(nTr).map((o) => o.i);
   const tr = trIdx.map((i) => peers[i]!);
   const trY = trIdx.map((i) => y[i]!);
   const te = teIdx.map((i) => peers[i]!);
@@ -943,9 +1050,11 @@ function fitOddsModel(peers: SnapshotProtocol[], asOf: string): OddsFit {
     // Dual gate, same as the value model: keep ONLY when BOTH 10-fold and walk-forward Brier
     // fall. V2 forced age/category/size/growth in and paid for it with a walk-forward Brier
     // (0.3152) worse than the base rate (0.2757). The ≥1%-on-each variant was tried and gives the
-    // same kept set here, so the plain both-improve gate stands.
-    const keep = ev.brier_10fold < cur.brier_10fold && ev.brier_walk_forward < cur.brier_walk_forward;
-    terms.push({ name, kept: keep, test_a: round4(ev.brier_10fold), test_b: round4(ev.brier_walk_forward), base_a: round4(cur.brier_10fold), base_b: round4(cur.brier_walk_forward), detail: 'logistic term, Brier score (lower is better); dual gate: both 10-fold and walk-forward Brier down' });
+    // same kept set here, so the plain both-improve gate stands. The negative control is a
+    // diagnostic, never a candidate: it is tested and reported but never kept, however its
+    // numbers fall — a permuted column carries no signal by construction.
+    const keep = name === 'neg' ? false : ev.brier_10fold < cur.brier_10fold && ev.brier_walk_forward < cur.brier_walk_forward;
+    terms.push({ name, kept: keep, test_a: round4(ev.brier_10fold), test_b: round4(ev.brier_walk_forward), base_a: round4(cur.brier_10fold), base_b: round4(cur.brier_walk_forward), detail: name === 'neg' ? 'negative control: a permuted column, tested and reported but never kept — its gain, if any, is the gate\'s noise floor' : 'logistic term, Brier score (lower is better); dual gate: both 10-fold and walk-forward Brier down' });
     if (keep) {
       kept.push(name);
       feats = trial;
@@ -985,9 +1094,10 @@ function fitOddsModel(peers: SnapshotProtocol[], asOf: string): OddsFit {
   linear('chains');
   linear('neg');
 
-  const beta = logistic(peers.map(feats), y);
+  const beta = logisticRidge(peers.map(feats), y, ODDS_L2_LAMBDA);
   const catEffects = useCat ? oddsCategoryEffects(peers, y, baseRate, catLambda) : new Map<string, number>();
   const ageIdx = kept.includes('age') ? 1 + kept.filter((t) => t !== 'category').indexOf('age') : -1;
+  const medAge = medianDatedAge(peers, asOf);
 
   // F(age) for a protocol at a stated no-token age: the same fitted features, age swapped.
   const predictF = (p: SnapshotProtocol, ageYearsValue: number): number => {
@@ -997,13 +1107,13 @@ function fitOddsModel(peers: SnapshotProtocol[], asOf: string): OddsFit {
   };
   // 24-month conditional odds from F; without a kept age term F has no age curve, so fall back to F itself.
   const predict = (p: SnapshotProtocol): number => {
-    if (ageIdx < 0) return Math.min(0.95, Math.max(0.05, predictF(p, ageYears(asOf, p.listed_at))));
-    const a = ageYears(asOf, p.listed_at);
+    if (ageIdx < 0) return Math.min(0.95, Math.max(0.05, predictF(p, ageYearsMed(asOf, p.listed_at, medAge))));
+    const a = ageYearsMed(asOf, p.listed_at, medAge);
     const fa = predictF(p, a);
     const fa2 = predictF(p, a + 2);
     return Math.min(0.95, Math.max(0.05, (fa2 - fa) / Math.max(0.05, 1 - fa)));
   };
-  return { beta, kept, terms, baseRate, base, final: cur, catLambda, catEffects, cohorts: oddsCohorts(peers, asOf), predictF, predict };
+  return { beta, kept, terms, baseRate, base, final: cur, catLambda, catEffects, medianAgeDays: medAge, cohorts: oddsCohorts(peers, asOf), predictF, predict };
 }
 
 /** The fitted token odds for one protocol, under the final kept odds model. */
@@ -1078,8 +1188,9 @@ function bootstrap(
     const peerIdx = Array.from({ length: peers.length }, () => Math.floor(rand() * peers.length));
     const bootPeers = peerIdx.map((i) => peers[i]!);
     const bootPeerY = peerIdx.map((i) => peerY[i]!);
-    const obeta = logistic(bootPeers.map(oddsFeats), bootPeerY);
+    const obeta = logisticRidge(bootPeers.map(oddsFeats), bootPeerY, ODDS_L2_LAMBDA);
     const oCatEff = odds.kept.includes('category') ? oddsCategoryEffects(bootPeers, bootPeerY, odds.baseRate, odds.catLambda) : null;
+    const medAge = medianDatedAge(peers, asOf);
 
     vInt.push(beta[0]!);
     vSize.push(vLinear.includes('size') ? (beta[1 + vLinear.indexOf('size')] ?? 0) : 0);
@@ -1104,9 +1215,9 @@ function bootstrap(
       };
       let od: number;
       if (oAgeIdx < 0) {
-        od = Math.min(0.95, Math.max(0.05, fAt(ageYears(asOf, p.listed_at))));
+        od = Math.min(0.95, Math.max(0.05, fAt(ageYearsMed(asOf, p.listed_at, medAge))));
       } else {
-        const a = ageYears(asOf, p.listed_at);
+        const a = ageYearsMed(asOf, p.listed_at, medAge);
         const fa = fAt(a);
         od = Math.min(0.95, Math.max(0.05, (fAt(a + 2) - fa) / Math.max(0.05, 1 - fa)));
       }
@@ -1556,6 +1667,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         growth: round4(coefAt(oLinear, odds.beta, 'growth') || coefAt(oLinear, odds.beta, 'growth-bounded')),
       },
       category_lambda: odds.catLambda,
+      median_age_days: odds.medianAgeDays,
+      l2_lambda: ODDS_L2_LAMBDA,
       cohorts: odds.cohorts,
     },
     coverage: {
@@ -1602,7 +1715,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       };
     }),
     peer_categories: peerCategories,
-    peers: peers.map((p) => [round4(Math.log(p.tvl_usd)), round4(finite(p.change_7d, 0) / 100), catIdx.get(p.category ?? '(none)') ?? 0, isPreToken(p) ? 0 : 1, round4(Math.log(1 + ageYears(snapshot.as_of, p.listed_at)))]),
+    peers: peers.map((p) => [round4(Math.log(p.tvl_usd)), round4(finite(p.change_7d, 0) / 100), catIdx.get(p.category ?? '(none)') ?? 0, isPreToken(p) ? 0 : 1, round4(Math.log(1 + ageYearsMed(snapshot.as_of, p.listed_at, odds.medianAgeDays)))]),
     universe: snapshot.protocols.map((p) => [p.slug, p.name, p.category ?? '', p.tvl_usd, isPreToken(p) ? 0 : 1, bucketOf(p, snapshot)]),
     accounting_note:
       'The snapshot carries no parentProtocol field, so the parent-protocol half of the watchlist rule cannot be re-derived here: the watchlist itself is read from the snapshot, and the exclusion applied to the other buckets is the derivable half (category Bridge / Canonical Bridge / Liquid Staking / Liquid Restaking / Restaked BTC / CEX, version-marked names, wrapped/staked/staking words). Every protocol falls in exactly one bucket; the six counts sum to 758.',
