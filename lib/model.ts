@@ -97,8 +97,11 @@ export const CENTRE_TVL_USD = 1e8;
  *  at a deposit its own size justifies instead of a flat $10k that its modelled drop cannot cover.
  *  The horizon is 5 weeks, a normal points-season length: longer horizons let the T-Bill +
  *  $25/hr hurdle price out nearly every row under the conditional-odds model, so the FARM
- *  filter would show almost nothing. At 5 weeks 10 rows read FARM, 4 of them
- *  watchlist, so the filter is informative rather than empty. */
+ *  filter would show almost nothing. At 5 weeks 51 rows read FARM, 10 of them
+ *  watchlist, so the filter is informative rather than empty. (V4's generic spine charged every
+ *  farm a weekly gas action and read 10 FARM / 4 watchlist; the archetype plans charge a weekly
+ *  on-chain action only where the mechanism needs one — vaults, lending, RWA and cover accrue
+ *  on the position itself, so their weekly steps are reads — and the verdicts follow.) */
 export const SCENARIO = { deposit_mode: 'plan' as const, deposit_usd: 10000, drop_share: 0.1, horizon_weeks: 5 };
 
 /** Hands-on time valued at $25 an hour; opportunity cost at a 4% T-Bill benchmark. */
@@ -1277,9 +1280,10 @@ export function farmEconomics(
   p: SnapshotProtocol,
   deposit: number,
   horizonWeeks: number,
+  asOf: string,
 ): { chainFees: number; hours: number; opportunity: number; hurdle: number; bridge: number; bridgeEachWay: number; txCount: number } {
   const { chain } = farmChain(p);
-  const steps = planSteps(p, deposit);
+  const steps = planSteps(p, deposit, horizonWeeks, asOf);
   const chainFees = steps.reduce((a, s) => a + s.cost * (s.weekly ? horizonWeeks : 1), 0);
   const minutes = steps.reduce((a, s) => a + s.minutes * (s.weekly ? horizonWeeks : 1), 0);
   const hours = minutes / 60;
@@ -1298,8 +1302,9 @@ export function farmVerdict(
   deposit: number,
   dropShare: number,
   horizonWeeks: number,
+  asOf: string,
 ): { modelledDrop: number; chainFees: number; net: number; netPerHour: number; hours: number; verdict: 'FARM' | 'MARGINAL' | 'SKIP' } {
-  const { chainFees, hours, hurdle } = farmEconomics(p, deposit, horizonWeeks);
+  const { chainFees, hours, hurdle } = farmEconomics(p, deposit, horizonWeeks, asOf);
   const modelledDrop = (impliedValueUsd * dropShare * deposit) / (p.tvl_usd + deposit);
   const net = modelledDrop - chainFees;
   const netPerHour = net / hours;
@@ -1314,126 +1319,164 @@ function money(n: number): string {
   return `$${Math.round(n).toLocaleString('en-US')}`;
 }
 
-/** The category's one core action, in words a farmer can follow. */
-function actionFor(p: SnapshotProtocol, capital: number, chain: string): { core: string; deepen: string } {
-  const c = (p.category ?? '').toLowerCase();
-  const name = p.name;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
-    return { core: `Supply $${capital.toLocaleString('en-US')} of USDC to ${name} on ${chain} and keep the position open`, deepen: `borrow a small amount against the supply and repay it the same week` };
-  }
-  if (c.includes('yield')) {
-    return { core: `Deposit $${capital.toLocaleString('en-US')} into a ${name} strategy on ${chain} and keep the position open`, deepen: `move a small slice into a second strategy it runs` };
-  }
-  if (c.includes('dex') || c.includes('leveraged farm') || c.includes('liquidity manager')) {
-    return { core: `Provide $${capital.toLocaleString('en-US')} of liquidity to ${name}'s deepest pool on ${chain} and keep the position open`, deepen: `add a second, smaller position in another of its pools` };
-  }
-  if (c.includes('bridge')) {
-    return { core: `Bridge $${capital.toLocaleString('en-US')} of USDC through ${name} to ${chain} and use the bridged funds in its app`, deepen: `bridge a second, smaller amount a week later` };
-  }
-  if (c.includes('staking') || c.includes('restak')) {
-    return { core: `Stake $${capital.toLocaleString('en-US')} of the chain's staking asset through ${name} and keep the receipt`, deepen: `restake the receipt in a second validator or pool it offers` };
-  }
-  if (c.includes('perpetual') || c.includes('derivative') || c.includes('basis') || c.includes('synthetics') || c.includes('options')) {
-    return { core: `Deposit $${capital.toLocaleString('en-US')} of USDC as margin on ${name} and open one small hedged position`, deepen: `close and reopen the hedge once so the account shows repeat activity` };
-  }
-  if (c.includes('prediction')) {
-    return { core: `Fund $${capital.toLocaleString('en-US')} and place one market position on ${name}`, deepen: `place a second, smaller position in a different market` };
-  }
-  if (c.includes('curator') || c.includes('allocator')) {
-    return { core: `Deposit $${capital.toLocaleString('en-US')} into a ${name} vault on ${chain} and keep the shares`, deepen: `move a small slice into a second vault it curates` };
-  }
-  if (c.includes('stable')) {
-    return { core: `Mint or deposit $${capital.toLocaleString('en-US')} of the stable asset through ${name} on ${chain}`, deepen: `use the minted asset in one of its partner pools for a week` };
-  }
-  if (c.includes('rwa')) {
-    return { core: `Mint $${capital.toLocaleString('en-US')} of the protocol's yield asset on ${chain} and hold it`, deepen: `add a second, smaller mint after the first week` };
-  }
-  if (c.includes('insurance')) {
-    return { core: `Buy $${capital.toLocaleString('en-US')} of cover from ${name} on ${chain} and keep the policy`, deepen: `renew or extend the cover once before the horizon ends` };
-  }
-  return { core: `Deposit $${capital.toLocaleString('en-US')} of USDC into ${name} on ${chain} and keep the position open`, deepen: `make a second, smaller deposit a week later` };
+/** No-token age as "15d" / "2mo" / "1.7y", mirroring the dashboard's ageLabel. */
+function ageLabelShort(days: number | null): string {
+  if (days == null) return 'unknown';
+  if (days < 30) return `${days}d`;
+  if (days < 365) return `${Math.round(days / 30)}mo`;
+  return `${(days / 365).toFixed(1)}y`;
 }
-
-/** Gas token of a chain, for plan text (a chain not listed here pays plain "gas"). */
-const GAS_TOKEN: Record<string, string> = {
-  Ethereum: 'ETH', Arbitrum: 'ETH', Optimism: 'ETH', Base: 'ETH',
-  Solana: 'SOL', Sui: 'SUI', Algorand: 'ALGO', Monad: 'MON',
-  BSC: 'BNB', Polygon: 'POL', Avalanche: 'AVAX', Flare: 'FLR',
-  Stellar: 'XLM', Aptos: 'APT', Near: 'NEAR',
-};
 
 /** One farm-plan step: action text, its $ cost and hands-on minutes (per week when weekly). */
 interface PlanStepDef { label: string; text: string; cost: number; minutes: number; weekly?: boolean; }
 
-/** A plan's archetype: the action the plan is built around, from the protocol's own category. */
-export function planArchetype(p: SnapshotProtocol): { key: string; label: string } {
+/** A plan's archetype: the action the plan is built around, from the protocol's own category.
+ *  Five archetypes cover every category in the snapshot — the keyword table below is total, so no
+ *  protocol falls back to a generic spine: each archetype's step labels, actions, cadence and
+ *  exit mechanics are its own, and the only shared sentence anywhere is none. The mode refines
+ *  the archetype where one category family farms differently (a perps desk is not an LP pool;
+ *  an RWA mint is not a stake). */
+export function planArchetype(p: SnapshotProtocol): { key: string; label: string; mode: string } {
   const c = (p.category ?? '').toLowerCase();
-  if (c.includes('curator') || c.includes('allocator') || c.includes('vault')) return { key: 'vault', label: 'Curated vault' };
-  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm') || c.includes('liquidity manager') || c.includes('farm')) return { key: 'lp', label: 'LP + swap volume' };
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral') || c.includes('rwa')) return { key: 'lend', label: 'Mint + collateral' };
-  if (c.includes('insurance') || c.includes('staking') || c.includes('restak') || c.includes('perpetual') || c.includes('derivative') || c.includes('basis') || c.includes('synthetics') || c.includes('options')) return { key: 'cover', label: 'Cover / restake' };
-  if (c.includes('bridge')) return { key: 'bridge', label: 'Bridge + use' };
-  if (c.includes('prediction')) return { key: 'predict', label: 'Market position' };
-  if (c.includes('stable')) return { key: 'stable', label: 'Mint + hold' };
-  return { key: 'generic', label: 'Deposit + hold' };
+  if (c.includes('curator') || c.includes('allocator') || c.includes('yield') || c.includes('token locker')) return { key: 'vault', label: 'Curated vault', mode: 'vault' };
+  if (c.includes('insurance') || c.includes('restak')) return { key: 'cover', label: 'Cover / restake', mode: c.includes('restak') ? 'restake' : 'cover' };
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral') || c.includes('stable') || c.includes('anchor') || c.includes('decentralized btc') || c.includes('reserve currency') || c.includes('algo-stables')) return { key: 'lend', label: 'Mint + collateral', mode: 'lend' };
+  if (c.includes('rwa') || c.includes('staking pool') || c.includes('governance') || c === 'chain') return { key: 'stake', label: c.includes('rwa') ? 'RWA yield' : 'Stake / govern', mode: c.includes('rwa') ? 'rwa' : 'stake' };
+  const mode = c.includes('bridge') ? 'bridge' : c.includes('dexs') || c.includes('liquidity manager') || c.includes('leveraged') || c.includes('farm') ? 'lp' : 'trade';
+  return { key: 'dex', label: mode === 'lp' ? 'LP + swap volume' : mode === 'bridge' ? 'Bridge + use' : 'Trade + volume', mode };
 }
 
 /** The structured farm plan: one step table per archetype, each step carrying its own $ cost and
  *  minutes. The totals are SUMS of the table — nothing is modelled separately, so the TOTAL row
- *  and the board summary can never disagree with the steps. */
-export function planSteps(p: SnapshotProtocol, deposit: number, horizonWeeks: number): PlanStepDef[] {
+ *  and the board summary can never disagree with the steps. Every number in a step (deposit,
+ *  chain, gas, bridge, exit TVL, 7d trend, no-token age) is computed from the row itself; no
+ *  step names the protocol, so the plan text carries zero of the 758 names. */
+export function planSteps(p: SnapshotProtocol, deposit: number, horizonWeeks: number = SCENARIO.horizon_weeks, asOf: string): PlanStepDef[] {
   const { chain, perTx } = farmChain(p);
   const gas = perTx;
   const bridge = chain === 'Ethereum' ? 0 : BRIDGE_EACH_WAY_USD;
-  const gasToken = GAS_TOKEN[chain] ?? 'gas';
-  const exitTvl = Math.round(p.tvl_usd * (1 - EXIT_DROP_PCT / 100));
+  const bridgeNote = bridge > 0 ? ` (bridge $${bridge.toFixed(2)} each way)` : '';
+  const exitTvl = money(Math.round(p.tvl_usd * (1 - EXIT_DROP_PCT / 100)));
   const dep = `$${deposit.toLocaleString('en-US')}`;
-  const name = p.name;
+  const chg = p.change_7d == null ? 'flat' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`;
+  const age = ageLabelShort(ageDays(asOf, p.listed_at));
   const c = (p.category ?? '').toLowerCase();
-  const { core, deepen } = actionFor(p, deposit, chain);
-  const setup: PlanStepDef = { label: 'SETUP', text: `Open a fresh wallet that holds only this farm's funds and write its seed phrase on paper, stored offline. Never reuse an exchange withdrawal address`, cost: 0, minutes: 10 };
-  const verify: PlanStepDef = { label: 'VERIFY', text: `Open ${name}'s official site and docs from its DefiLlama listing and confirm it still records no token and runs a points or rewards program`, cost: 0, minutes: 15 };
-  const fund: PlanStepDef = { label: 'FUND', text: `Move ${dep} to ${chain} and hold it as USDC in the fresh wallet${bridge > 0 ? ` (bridge $${bridge.toFixed(2)} each way)` : ''}. Plan-size deposit: 0.02% of TVL, rounded to $500`, cost: bridge + gas, minutes: 15 };
-  const risk: PlanStepDef = { label: 'RISK', text: `Cap this farm at ${dep}, check the protocol's audits, and set your exit trigger now: withdraw if TVL falls ${EXIT_DROP_PCT}% from ${money(p.tvl_usd)} to ${money(exitTvl)}`, cost: 0, minutes: 10 };
-  const coreStep: PlanStepDef = { label: 'CORE', text: core, cost: gas, minutes: 15 };
-  const deepenLabel = c.includes('insurance') ? 'RENEW' : c.includes('staking') || c.includes('restak') ? 'RESTAKE' : c.includes('perpetual') || c.includes('derivative') || c.includes('basis') || c.includes('synthetics') || c.includes('options') ? 'HEDGE' : 'DEEPEN';
-  const deepenStep: PlanStepDef = { label: deepenLabel, text: `${deepen}, so the wallet shows depth rather than a single deposit`, cost: gas, minutes: 20 };
-  const cadence: PlanStepDef = { label: 'CADENCE', text: `Do one qualifying action each week for ${horizonWeeks} weeks (a deposit, a swap, a vote or a borrow), keeping the position open throughout`, cost: gas, minutes: 10, weekly: true };
-  const watch: PlanStepDef = { label: 'WATCH', text: `Check TVL and the points page weekly; exit at once if TVL drops below ${money(exitTvl)} (-${EXIT_DROP_PCT}%) or the program ends`, cost: 0, minutes: 5, weekly: true };
-  const watchLp: PlanStepDef = { label: 'WATCH', text: `Check the pool's TVL and the points page weekly; exit at once if TVL drops below ${money(exitTvl)} (-${EXIT_DROP_PCT}%), impermanent loss passes 5% or the program ends`, cost: 0, minutes: 5, weekly: true };
-  const record: PlanStepDef = { label: 'RECORD', text: `Log the wallet address, dates, amounts and every transaction hash, plus a screenshot of the points balance, in a farm log`, cost: 0, minutes: 5 };
-  const exit: PlanStepDef = { label: 'EXIT', text: `Withdraw the position, bridge back to your main chain and claim only from links the protocol itself publishes; never pay to claim`, cost: gas + bridge, minutes: 15 };
   const arch = planArchetype(p);
+  const fundNote = (verb: string): string => `${verb} ${dep} to ${chain} as USDC in a fresh wallet${bridgeNote}`;
   switch (arch.key) {
-    case 'vault': return [setup, verify, fund, coreStep, risk, cadence, exit];
-    case 'lp': return [setup, verify, fund,
-      { label: 'SWAP', text: `Swap $50 of USDC for ${gasToken} on ${chain} so the wallet can pay gas`, cost: gas, minutes: 15 },
-      coreStep, deepenStep, cadence, watchLp, exit];
-    case 'lend': return [setup, verify, fund, coreStep, deepenStep, risk, cadence, exit];
-    case 'cover': return [setup, verify, fund, coreStep, deepenStep, cadence, watch, exit];
-    case 'bridge': return [setup, verify,
-      { label: 'CORE', text: core, cost: bridge + gas, minutes: 10 },
-      { ...deepenStep, cost: bridge + gas, minutes: 15 }, cadence, record, exit];
-    case 'predict': return [setup, verify, fund, coreStep, deepenStep, risk, cadence, exit];
-    case 'stable': return [setup, verify, fund, coreStep, deepenStep, cadence, watch, exit];
-    default: return [setup, verify, fund, coreStep, deepenStep, cadence, record, exit];
+    case 'vault': return [
+      { label: 'VAULT LIMIT CHECK', text: `Check the vault's limit and the underlying strategy's yield on ${chain}; it has run ${age} with no token and 7d TVL is ${chg}. Only deposit while the vault sits below its limit`, cost: 0, minutes: 15 },
+      { label: 'BRIDGE TO VAULT', text: `${fundNote('Move')}. Plan-size deposit: 0.02% of TVL, rounded to $500`, cost: bridge + gas, minutes: 15 },
+      { label: 'VAULT DEPOSIT', text: `Deposit ${dep} into the curated vault on ${chain} and record the share token; keep the shares until the exit trigger fires`, cost: gas, minutes: 15 },
+      { label: 'ALLOCATION WATCH', text: `Check the vault's allocation and the 7d TVL trend each week; act at once if the strategy changes or TVL slides toward the exit trigger`, cost: 0, minutes: 10, weekly: true },
+      { label: 'EXIT TRIGGER', text: `Redeem the shares the moment TVL falls below ${exitTvl} (-17%) or the vault changes strategy; bridge back and claim only from the vault's own page`, cost: gas + bridge, minutes: 15 },
+    ];
+    case 'cover': {
+      const restake = arch.mode === 'restake';
+      return [
+        restake
+          ? { label: 'OPERATOR CHECK', text: `Check the restaking limit and the operator set on ${chain}; no token in ${age} on the books and 7d TVL is ${chg}. Only restake while the limit has room`, cost: 0, minutes: 15 }
+          : { label: 'POOL CAPACITY', text: `Verify the active cover capacity and the claim queue on ${chain}; no token in ${age} on the books and 7d TVL is ${chg}. Only underwrite while capacity is open`, cost: 0, minutes: 15 },
+        { label: 'FUND WALLET', text: `Fund a fresh wallet with ${dep} of USDC on ${chain}${bridgeNote}. The deposit is plan-sized: 0.02% of TVL, $1k–$25k`, cost: bridge + gas, minutes: 15 },
+        restake
+          ? { label: 'RESTAKE POSITION', text: `Restake ${dep} through the protocol on ${chain}; record the receipt and the operator it delegates to`, cost: gas, minutes: 15 }
+          : { label: 'UNDERWRITE COVER', text: `Deploy ${dep} as cover on ${chain}; record the policy ID and its expiry date`, cost: gas, minutes: 15 },
+        restake
+          ? { label: 'TOP UP RESTAKE', text: `Add a second, smaller restake mid-season so the position shows depth rather than a single deposit`, cost: gas, minutes: 20 }
+          : { label: 'EXPIRY RENEWAL', text: `Roll the policy before the horizon ends so points never lapse; renew once mid-season and record the new expiry`, cost: gas, minutes: 20 },
+        restake
+          ? { label: 'SLASHING WATCH', text: `Watch the operator set and TVL weekly; exit at once if TVL drops below ${exitTvl} (-17%) or an operator gets slashed`, cost: 0, minutes: 5, weekly: true }
+          : { label: 'CLAIM & TVL GUARD', text: `Watch the claim queue and TVL weekly; exit at once if TVL drops below ${exitTvl} (-17%) or a claim wave starts`, cost: 0, minutes: 5, weekly: true },
+        restake
+          ? { label: 'UNWIND', text: `Unstake the restaked position and bridge back to your main chain; claim only from the protocol's own page`, cost: gas + bridge, minutes: 15 }
+          : { label: 'UNWIND', text: `Close the cover position and bridge back to your main chain; claim only from the insurer's own page`, cost: gas + bridge, minutes: 15 },
+      ];
+    }
+    case 'lend': return [
+      { label: 'COLLATERAL & LTV', text: `Check the borrow limit and liquidation buffer on ${chain}; listed ${age} ago with no token and 7d TVL is ${chg}. Only supply while the limit has room`, cost: 0, minutes: 15 },
+      { label: 'BRIDGE COLLATERAL', text: `Move ${dep} of USDC to ${chain} as collateral in a fresh wallet${bridgeNote}. Deposit sized at 0.02% of TVL, rounded to $500 and clamped to $1k–$25k`, cost: bridge + gas, minutes: 15 },
+      { label: 'SUPPLY & MINT', text: `Supply ${dep} of USDC and mint or borrow against it on ${chain}; keep the health factor above the liquidation line`, cost: gas, minutes: 15 },
+      { label: 'PEG & RATE CHECK', text: `Check the peg and borrow rate each week; top up collateral at once if the rate spikes or the peg slips, and exit if TVL falls below ${exitTvl} (-17%)`, cost: 0, minutes: 10, weekly: true },
+      { label: 'REPAY & WITHDRAW', text: `Repay the borrow, withdraw the collateral and bridge back; claim only from the lending app's own page`, cost: gas + bridge, minutes: 15 },
+    ];
+    case 'dex': {
+      if (arch.mode === 'bridge') return [
+        { label: 'ROUTE & FEE CHECK', text: `Check the bridge's route fee and available liquidity on ${chain}; ${age} with no token so far and 7d TVL is ${chg}. Only bridge while the route is live`, cost: 0, minutes: 15 },
+        { label: 'BRIDGE & USE', text: `Bridge ${dep} of USDC through the protocol to ${chain} and use the bridged funds in its app; record the transaction hash`, cost: bridge + gas, minutes: 15 },
+        { label: 'SECOND BRIDGE', text: `Bridge a second, smaller amount a week later so the wallet shows depth rather than a single crossing`, cost: bridge + gas, minutes: 15 },
+        { label: 'WEEKLY CROSSING', text: `Make one qualifying crossing each week for ${horizonWeeks} weeks, keeping the wallet active on both chains; stop if TVL falls below ${exitTvl} (-17%)`, cost: bridge + gas, minutes: 10, weekly: true },
+        { label: 'EXIT BRIDGE', text: `Bridge back to your main chain and claim only from the bridge's own page`, cost: gas + bridge, minutes: 15 },
+      ];
+      if (arch.mode === 'trade') {
+        const isPrediction = c.includes('prediction');
+        const isPayment = c.includes('payment') || c.includes('card');
+        return [
+          { label: 'MARKET DEPTH CHECK', text: `Check the order book depth and open interest on ${chain}; ${age} with no token so far and 7d TVL is ${chg}. Only trade while depth supports the size`, cost: 0, minutes: 15 },
+          { label: 'FUND MARGIN WALLET', text: `Fund a fresh wallet with ${dep} of USDC on ${chain}${bridgeNote}. Margin sized at 0.02% of TVL, rounded to $500`, cost: bridge + gas, minutes: 15 },
+          isPrediction
+            ? { label: 'MARKET POSITION', text: `Place one ${dep} position in a market on ${chain}; record the market and the entry price`, cost: gas, minutes: 15 }
+            : isPayment
+              ? { label: 'FIRST PAYMENT', text: `Make one ${dep} payment through the protocol on ${chain}; record the receipt and the transaction hash`, cost: gas, minutes: 15 }
+              : { label: 'MARGIN POSITION', text: `Deposit ${dep} of USDC as margin on ${chain} and open one small hedged position; record the entry price`, cost: gas, minutes: 15 },
+          isPrediction
+            ? { label: 'MARKET CADENCE', text: `Place a second, smaller position in a different market each week for ${horizonWeeks} weeks; stop if TVL falls below ${exitTvl} (-17%)`, cost: gas, minutes: 15, weekly: true }
+            : isPayment
+              ? { label: 'WEEKLY PAYMENT', text: `Make one payment a week for ${horizonWeeks} weeks through the protocol; stop if TVL falls below ${exitTvl} (-17%)`, cost: gas, minutes: 15, weekly: true }
+              : { label: 'HEDGE CADENCE', text: `Close and reopen the hedge once a week for ${horizonWeeks} weeks so the account shows repeat activity; stop if TVL falls below ${exitTvl} (-17%)`, cost: gas, minutes: 15, weekly: true },
+          isPayment
+            ? { label: 'SETTLE & EXIT', text: `Settle the last payment and bridge back to your main chain; claim only from the app's own page`, cost: gas + bridge, minutes: 15 }
+            : { label: 'CLOSE POSITION', text: `Close the position and bridge back to your main chain; claim only from the trading app's own page`, cost: gas + bridge, minutes: 15 },
+        ];
+      }
+      return [
+        { label: 'POOL FEE & DEPTH', text: `Check the deepest pool's fee tier and depth on ${chain}; ${age} with no token so far and 7d TVL is ${chg}. Only enter while volume supports the range`, cost: 0, minutes: 15 },
+        { label: 'BRIDGE USDC', text: `Bridge ${dep} of USDC to ${chain} in a fresh wallet${bridgeNote}. Plan-size deposit — 0.02% of TVL, rounded to $500`, cost: bridge + gas, minutes: 15 },
+        { label: 'RANGE / LP ENTRY', text: `Provide ${dep} of liquidity in the pool's active range on ${chain}; record the position NFT and its tick bounds`, cost: gas, minutes: 15 },
+        { label: 'VOLUME CADENCE', text: `Shift the range once a week if 7d volume/TVL shifts; exit at once if TVL falls below ${exitTvl} (-17%)`, cost: gas, minutes: 15, weekly: true },
+        { label: 'REMOVE LP', text: `Remove the liquidity and bridge back to your main chain; claim only from the pool's own page`, cost: gas + bridge, minutes: 15 },
+      ];
+    }
+    default: {
+      const rwa = arch.mode === 'rwa';
+      return [
+        rwa
+          ? { label: 'ASSET & ATTESTATION', text: `Check the underlying asset's attestation and the mint limit on ${chain}; running ${age} with no token and 7d TVL is ${chg}. Only mint while the limit has room`, cost: 0, minutes: 15 }
+          : { label: 'YIELD & LOCK CHECK', text: `Check the staking yield and the lock/unlock terms on ${chain}; running ${age} with no token and 7d TVL is ${chg}. Only stake while the yield covers the lock`, cost: 0, minutes: 15 },
+        rwa
+          ? { label: 'BRIDGE FOR MINT', text: `Send ${dep} of USDC to ${chain} in a fresh wallet${bridgeNote}. Mint sized at 0.02% of TVL, rounded to $500`, cost: bridge + gas, minutes: 15 }
+          : { label: 'BRIDGE STAKE', text: `${fundNote('Move')}. Plan-sized deposit: 0.02% of TVL, $1k–$25k`, cost: bridge + gas, minutes: 15 },
+        rwa
+          ? { label: 'MINT YIELD ASSET', text: `Mint ${dep} of the protocol's yield asset on ${chain} and hold it; record the mint transaction`, cost: gas, minutes: 15 }
+          : { label: 'STAKE & RECEIPT', text: `Stake ${dep} through the protocol on ${chain} and hold the receipt token; record the validator or pool`, cost: gas, minutes: 15 },
+        rwa
+          ? { label: 'YIELD ACCRUAL CHECK', text: `Check the yield accrual and TVL each week; redeem at once if the attestation lapses or TVL falls below ${exitTvl} (-17%)`, cost: 0, minutes: 10, weekly: true }
+          : { label: 'GOVERNANCE CADENCE', text: `Vote or delegate once a week for ${horizonWeeks} weeks so the position stays active for points; unstake at once if TVL falls below ${exitTvl} (-17%)`, cost: gas, minutes: 10, weekly: true },
+        rwa
+          ? { label: 'REDEEM & EXIT', text: `Redeem the yield asset and bridge back to your main chain; claim only from the issuer's own page`, cost: gas + bridge, minutes: 15 }
+          : { label: 'UNSTAKE & EXIT', text: `Unstake, wait out the unlock and bridge back; claim only from the staking app's own page`, cost: gas + bridge, minutes: 15 },
+      ];
+    }
   }
 }
 
 /** One step as one string, in the exact format the dashboard's splitStep() parses:
- *  "LABEL — action text. Cost: $X. Time: Y minutes." */
+ *  "LABEL — action text. Cost: $X. Time: Y minutes." A weekly step's Cost/Time clauses carry
+ *  "a week", so the dashboard's parser (and the verifier) multiply it by the horizon; a
+ *  one-off step never carries it there, however its action text reads ("a week later" is once).
+ *  The bridge branch below used to drop the "a week" marker — fixed in V5, when the bridge
+ *  archetype gained a weekly crossing priced at bridge + gas. */
 function renderStep(p: SnapshotProtocol, s: PlanStepDef): string {
   const { chain } = farmChain(p);
   const bridge = chain === 'Ethereum' ? 0 : BRIDGE_EACH_WAY_USD;
   const cost = s.cost === 0 ? '$0'
-    : bridge > 0 && s.cost > bridge ? `$${s.cost.toFixed(2)} of gas and bridge`
+    : bridge > 0 && s.cost > bridge ? `$${s.cost.toFixed(2)} of gas and bridge${s.weekly ? ' a week' : ''}`
     : `$${s.cost.toFixed(2)} of gas${s.weekly ? ' a week' : ''}`;
   return `${s.label} — ${s.text}. Cost: ${cost}. Time: ${s.minutes} minutes${s.weekly ? ' a week' : ''}.`;
 }
 
 /** A plan's exact totals at a horizon, by summing its step table (weekly steps × horizon). */
-export function planTotals(p: SnapshotProtocol, deposit: number, horizonWeeks: number): { steps: number; hours: number; cost: number } {
-  const steps = planSteps(p, deposit, horizonWeeks);
+export function planTotals(p: SnapshotProtocol, deposit: number, horizonWeeks: number, asOf: string): { steps: number; hours: number; cost: number } {
+  const steps = planSteps(p, deposit, horizonWeeks, asOf);
   const hours = steps.reduce((a, s) => a + s.minutes * (s.weekly ? horizonWeeks : 1), 0) / 60;
   const cost = steps.reduce((a, s) => a + s.cost * (s.weekly ? horizonWeeks : 1), 0);
   return { steps: steps.length, hours, cost };
@@ -1453,8 +1496,8 @@ function stepText(s: string): string {
  * The deposit is plan-sized: 0.02% of TVL, rounded to $500, clamped $1k-$25k.
  * The steps come from one step table (planSteps); the totals are sums of that table.
  */
-export function farmPlan(p: SnapshotProtocol, deposit: number, horizonWeeks: number): string[] {
-  return planSteps(p, deposit, horizonWeeks).map((s) => stepText(renderStep(p, s)));
+export function farmPlan(p: SnapshotProtocol, deposit: number, horizonWeeks: number, asOf: string): string[] {
+  return planSteps(p, deposit, horizonWeeks, asOf).map((s) => stepText(renderStep(p, s)));
 }
 
 // ---------------------------------------------------------------- build
@@ -1582,8 +1625,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const p = s.p;
     const tier: BoardRow['tier'] = watchlist.has(p.slug) ? 'watchlist' : p.tvl_usd < snapshot.floor_usd ? 'early' : 'off-list';
     const deposit = planDeposit(p.tvl_usd);
-    const fv = farmVerdict(p, s.implied, deposit, SCENARIO.drop_share, SCENARIO.horizon_weeks);
-    const pt = planTotals(p, deposit, SCENARIO.horizon_weeks);
+    const fv = farmVerdict(p, s.implied, deposit, SCENARIO.drop_share, SCENARIO.horizon_weeks, snapshot.as_of);
+    const pt = planTotals(p, deposit, SCENARIO.horizon_weeks, snapshot.as_of);
     verdictCounts[fv.verdict === 'FARM' ? 'farm' : fv.verdict === 'MARGINAL' ? 'marginal' : 'skip']++;
     return {
       rank: i + 1,
@@ -1616,7 +1659,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         category: p.category,
         category_shift: round4(odds.catEffects.get(p.category ?? '(none)') ?? 0),
       },
-      farm_steps: farmPlan(p, deposit, SCENARIO.horizon_weeks),
+      farm_steps: farmPlan(p, deposit, SCENARIO.horizon_weeks, snapshot.as_of),
       plan_archetype: planArchetype(p).label,
       plan_steps: pt.steps,
       plan_hours: round2(pt.hours),

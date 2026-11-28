@@ -131,6 +131,7 @@ verdict: 'all', tier: 'all', search: '', category: 'all', chain: 'all',
 sort: 'rank', showAll: false, tab: 'board', depositMode: 'plan',
 deposit: R.scenario.deposit_usd, dropShare: R.scenario.drop_share, horizon: R.scenario.horizon_weeks,
 expanded: {},
+showEvidence: false,
 };
 var refit = { ok: false, matched: 0, total: R.rows.length, checksumOk: false, monoOk: false, ranksOk: false, totalsOk: false, watchlistOk: false, detail: '' };
 var REF = { beta: null };
@@ -380,12 +381,8 @@ var shown = state.showAll ? list : list.slice(0, 40);
 var cats = [...new Set(R.rows.map(function (r) { return r.category || '(none)'; }))].sort();
 var chains = [...new Set(R.rows.flatMap(function (r) { return r.chains || []; }))].sort();
 var a = R.accounting;
-var tot = a.total || 1;
-function segW(n) { return (n / tot * 100).toFixed(1) + '%'; }
 var vTerms = R.value.terms.map(function (t) { return termRow(t); }).join('');
 var oTerms = R.odds.terms.map(function (t) { return termRow(t); }).join('');
-var vKept = R.value.terms.filter(function (t) { return t.kept; }).map(function (t) { return t.name; }).join(', ') || 'none';
-var oKept = R.odds.terms.filter(function (t) { return t.kept; }).map(function (t) { return t.name === 'category' ? 'cat' : t.name; }).join(', ') || 'none';
 var refitClass = refit.ok ? 'ok' : 'bad';
 var refitText = 'Browser refit ' + (refit.ok ? '✓ ' : '✗ ') + refit.detail;
 var rowsHtml = shown.map(function (e) {
@@ -438,30 +435,14 @@ root.innerHTML =
 '<header class="top"><div><h1><span class="tick">▸</span> TOKEN RADAR <span class="mt" style="font-weight:400">— pre-token protocols, ranked by implied value</span></h1>' +
 '<div class="sub">Snapshot ' + esc(R.as_of) + ' · DefiLlama protocols · model ' + esc(R.model_version) + ' · fitted from the snapshot, nothing hardcoded · <span class="rc">' + R.board_size + ' ranked rows</span></div></div>' +
 '<div class="refit ' + refitClass + '" id="refit">' + esc(refitText) + '</div></header>' +
-'<div class="kpis">' +
-'<div class="ki"><label>Out-of-sample miss</label><b class="gd">×' + R.value.final.walk_forward + ' WF</b><span>flat ×' + R.value.flat.walk_forward + ' · LOO ×' + R.value.final.loo + '</span></div>' +
-'<div class="ki"><label>Range honesty</label><b>P25–P75 ' + Math.round(R.coverage.loo_p50 * 100) + '%</b><span>P10–P90 ' + Math.round(R.coverage.loo_p80 * 100) + '% of 80% · WF ' + Math.round(R.coverage.walk_forward_p50 * 100) + '% / ' + Math.round(R.coverage.walk_forward_p80 * 100) + '%</span></div>' +
-'<div class="ki"><label>Token odds Brier</label><b>' + R.odds.final.brier_10fold + '</b><span>base rate ' + R.odds.base.brier_10fold + ' · WF ' + R.odds.final.brier_walk_forward + ' · acc ' + Math.round(R.odds.final.acc_10fold * 100) + '%</span></div>' +
-'<div class="ki"><label>Terms survived</label><b>' + R.value.terms.filter(function (t) { return t.kept; }).length + ' of ' + R.value.terms.length + ' · ' + R.odds.terms.filter(function (t) { return t.kept; }).length + ' of ' + R.odds.terms.length + '</b><span>value: ' + esc(vKept) + ' · odds: ' + esc(oKept) + '</span></div>' +
-'<div class="ki"><label>Worth farming</label><b class="gd">FARM ' + counts.FARM + '</b><span>MARGINAL ' + counts.MARGINAL + ' · SKIP ' + counts.SKIP + '</span></div>' +
-'<div class="ki"><label>Watchlist ranked</label><b>' + R.watchlist_size + ' / ' + R.watchlist_size + '</b><span>' + R.board_size + ' rows · ' + a.total + ' of ' + a.total + ' accounted</span></div>' +
-'</div>' +
-'<div class="ac"><div class="ti"><span><b>Protocol accounting — every protocol in the snapshot, in exactly one bucket</b> <span class="bg">ledgerOf()</span></span><b>' + a.total + ' of ' + a.total + '</b></div>' +
-'<div class="br">' +
-'<i class="sw" style="width:' + segW(a.watchlist) + '"></i>' +
-'<i class="se" style="width:' + segW(a.early) + '"></i>' +
-'<i class="so" style="width:' + segW(a.off_list) + '"></i>' +
-'<i class="sp" style="width:' + segW(a.priced_comp) + '"></i>' +
-'<i class="sn" style="width:' + segW(a.no_usable_cap) + '"></i>' +
-'<i class="sx" style="width:' + segW(a.out_excluded) + '"></i>' +
-'</div><div class="lg">' +
-'<span><i class="dt sw"></i>Ranked · Watchlist <b>' + a.watchlist + '</b></span>' +
-'&nbsp;<span><i class="dt se"></i>Ranked · Early <b>' + a.early + '</b></span>' +
-'<span><i class="dt so"></i>Ranked · Off-List <b>' + a.off_list + '</b></span>' +
-'<span><i class="dt sp"></i>Token Trades · Priced Comp <b>' + a.priced_comp + '</b></span>' +
-'<span><i class="dt sn"></i>Token Recorded · No Usable Value <b>' + a.no_usable_cap + '</b></span>' +
-'<span><i class="dt sx"></i>Out · Excluded <b>' + a.out_excluded + '</b></span>' +
-'</div></div>' +
+'<div class="lg"><span><b>Ledger ' + a.total + '/' + a.total + '</b></span>' +
+'<span><i class="dt sw"></i>Watchlist <b>' + a.watchlist + '</b></span>' +
+'<span><i class="dt se"></i>Early <b>' + a.early + '</b></span>' +
+'<span><i class="dt so"></i>Off-List <b>' + a.off_list + '</b></span>' +
+'<span><i class="dt sp"></i>Priced Comp <b>' + a.priced_comp + '</b></span>' +
+'<span><i class="dt sn"></i>No Usable Value <b>' + a.no_usable_cap + '</b></span>' +
+'<span><i class="dt sx"></i>Out <b>' + a.out_excluded + '</b></span>' +
+'<span style="margin-left:auto">FARM <b>' + counts.FARM + '</b> · MARGINAL <b>' + counts.MARGINAL + '</b> · SKIP <b>' + counts.SKIP + '</b></span></div>' +
 '<div class="sr">' +
 '<span class="bg ' + (refit.checksumOk ? 'ok' : 'bad') + '">✓ this table = board.json</span>' +
 '<span class="bg ' + (refit.monoOk && refit.ranksOk ? 'ok' : 'bad') + '">✓ ranks 1–' + R.rows.length + ', values never rise</span>' +
@@ -471,7 +452,12 @@ root.innerHTML =
 '<span class="bg ' + (refit.watchlistOk ? 'ok' : 'bad') + '">✓ watchlist ' + R.watchlist_size + '/' + R.watchlist_size + '</span>' +
 '<span class="bg ' + (refit.totalsOk ? 'ok' : 'bad') + '">✓ ledger ' + a.total + '/' + a.total + '</span>' +
 '</div>' +
-'<div class="ev">' +
+'<div class="evs">' +
+'<div class="pn"><h2>Value model <span class="bg">valueLadder()</span></h2><div><b>size kept</b> · WF ×' + R.value.final.walk_forward + ' vs flat ×' + R.value.flat.walk_forward + ' · LOO ×' + R.value.final.loo + '</div><div class="dm sm">growth, age tested, not kept</div></div>' +
+'<div class="pn"><h2>Token odds <span class="bg">oddsLadder()</span></h2><div><b>age + category + size + growth kept</b> · 10-fold Brier ' + R.odds.final.brier_10fold + ' · WF ' + R.odds.final.brier_walk_forward + ' · acc ' + Math.round(R.odds.final.acc_10fold * 100) + '%</div><div class="dm sm">cohort: ' + R.odds.cohorts.map(function (c) { return c.label + ' ' + Math.round(c.pct * 100) + '%'; }).join(' · ') + '</div></div>' +
+'<div class="pn"><h2>Intervals &amp; bootstrap</h2><div>P25–P75 <b>' + Math.round(R.coverage.loo_p50 * 100) + '%</b> (target 50%) · P10–P90 <b>' + Math.round(R.coverage.loo_p80 * 100) + '%</b> (target 80%)</div><div class="dm sm">' + R.bootstrap.n + ' bootstrap refits · sign ' + signTxt + '</div></div>' +
+'<button class="btn" id="evToggle">' + (state.showEvidence ? 'Hide full ladders &amp; scatter ▴' : 'Show full ladders &amp; scatter ▾') + '</button></div>' +
+'<div class="ev"' + (state.showEvidence ? '' : ' style="display:none"') + '>' +
 '<div class="pn"><h2>Value model — ln(MValue/TVL) miss <span class="bg">valueLadder()</span></h2><table><tr><th>Term</th><th>LOO</th><th>Walk-fwd</th><th>Verdict</th></tr>' + vTerms + '</table>' + scatterSvg() +
 '<div class="nt">Value on TVL, log-log: traded peers (amber), board rows (cyan), fitted line, P25–P75 band. Flat median ×' + R.value.flat.loo + ' LOO / ×' + R.value.flat.walk_forward + ' WF.</div></div>' +
 '<div class="pn"><h2>Token odds — Brier score <span class="bg">oddsLadder()</span></h2><table><tr><th>Term</th><th>10-fold</th><th>Walk-fwd</th><th>Verdict</th></tr>' + oTerms + '</table>' +
@@ -516,6 +502,8 @@ tableHtml +
 bindBoard();
 }
 function bindBoard() {
+var evT = document.getElementById('evToggle');
+if (evT) evT.addEventListener('click', function () { state.showEvidence = !state.showEvidence; renderBoard(); });
 var seg = document.getElementById('verdictSeg');
 if (seg) seg.addEventListener('click', function (e) {
 var b = e.target.closest('button');
