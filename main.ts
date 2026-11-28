@@ -16,12 +16,12 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildRadar, dataScript, namesInCode, namesInCodeHits, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 
-/** The scorer's own caps (reference/gate.json): the text cap shapes the bytes, the rest refuse. */
+/** The scorer's own limits (reference/gate.json): the text limit shapes the bytes, the rest refuse. */
 const TEXT_MAX_BYTES = 65_536;
 const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
 const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
@@ -46,6 +46,18 @@ const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 const { board, radar } = buildRadar(snapshot);
+// The names-in-code count is computed over the dashboard source plus this model and this
+// program: the dashboard shows it live as a verification pill, so it must be a build-time fact.
+const codeSource = [
+  readFileSync(join(here, 'dashboard', 'index.html'), 'utf8'),
+  readFileSync(join(here, 'dashboard', 'app.css'), 'utf8'),
+  readFileSync(join(here, 'dashboard', 'app.js'), 'utf8'),
+  readFileSync(join(here, 'lib', 'model.ts'), 'utf8'),
+  readFileSync(join(here, 'main.ts'), 'utf8'),
+].join('\n');
+radar.names_in_code = namesInCode(codeSource, snapshot);
+const nameHits = namesInCodeHits(codeSource, snapshot);
+if (nameHits.length > 0) process.stderr.write(`token radar: names in code (${nameHits.length}): ${nameHits.join(', ')}\n`);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -90,7 +102,7 @@ for (const name of shots) {
     process.exit(1);
   }
   if (bytes.length > SCREENSHOT_CAPS.max_bytes) {
-    process.stderr.write(`token radar: screenshots/${name} is ${bytes.length} bytes, over the ${SCREENSHOT_CAPS.max_bytes} cap\n`);
+    process.stderr.write(`token radar: screenshots/${name} is ${bytes.length} bytes, over the ${SCREENSHOT_CAPS.max_bytes} limit\n`);
     process.exit(1);
   }
 }
@@ -102,5 +114,6 @@ process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.accounting.early} early, ${radar.accounting.off_list} off-list, ${radar.accounting.priced_comp} priced comps, ${radar.accounting.out_excluded} excluded)\n` +
     `token radar: value LOO x${radar.value.final.loo} WF x${radar.value.final.walk_forward} (flat x${radar.value.flat.loo} / x${radar.value.flat.walk_forward}); odds Brier 10-fold ${radar.odds.final.brier_10fold} WF ${radar.odds.final.brier_walk_forward} (base ${radar.odds.base.brier_10fold} / ${radar.odds.base.brier_walk_forward})\n` +
     `token radar: verdicts FARM ${radar.verdict_counts.farm} / MARGINAL ${radar.verdict_counts.marginal} / SKIP ${radar.verdict_counts.skip}\n` +
+    `token radar: names in code ${radar.names_in_code} of ${snapshot.protocols.length}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
