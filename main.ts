@@ -16,7 +16,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, namesInCode, namesInCodeHits, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildRadar, dataScript, fnv1a, namesInCode, namesInCodeHits, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -55,6 +55,9 @@ const codeSource = [
   readFileSync(join(here, 'lib', 'model.ts'), 'utf8'),
   readFileSync(join(here, 'main.ts'), 'utf8'),
 ].join('\n');
+// The seal: a deterministic checksum of this program + the model, so the dashboard's
+// verification bar ties the numbers to the exact code that produced them.
+radar.seal = fnv1a(readFileSync(join(here, 'main.ts'), 'utf8') + readFileSync(join(here, 'lib', 'model.ts'), 'utf8')).slice(0, 8);
 radar.names_in_code = namesInCode(codeSource, snapshot);
 const nameHits = namesInCodeHits(codeSource, snapshot);
 if (nameHits.length > 0) process.stderr.write(`token radar: names in code (${nameHits.length}): ${nameHits.join(', ')}\n`);
@@ -85,8 +88,8 @@ function copyFiles(from: string, to: string): string[] {
 
 copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
-if (shots.length < 3) {
-  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
+if (shots.length < 4) {
+  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 4: the board, a detail view, a filtered view and the tests view\n`);
   process.exit(1);
 }
 for (const name of shots) {
@@ -111,9 +114,9 @@ for (const name of shots) {
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.accounting.early} early, ${radar.accounting.off_list} off-list, ${radar.accounting.priced_comp} priced comps, ${radar.accounting.out_excluded} excluded)\n` +
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.accounting.early} early, ${radar.accounting.off_list} off-list, ${radar.accounting.priced_comp} priced comps, ${radar.accounting.no_usable_cap} no usable market value, ${radar.accounting.out_exchange} exchange, ${radar.accounting.out_bridge} bridge, ${radar.accounting.out_liquid} liquid, ${radar.accounting.out_versioned} versioned, ${radar.accounting.out_wrapped} wrapped)\n` +
     `token radar: value LOO x${radar.value.final.loo} WF x${radar.value.final.walk_forward} (flat x${radar.value.flat.loo} / x${radar.value.flat.walk_forward}); odds Brier 10-fold ${radar.odds.final.brier_10fold} WF ${radar.odds.final.brier_walk_forward} (base ${radar.odds.base.brier_10fold} / ${radar.odds.base.brier_walk_forward})\n` +
-    `token radar: verdicts FARM ${radar.verdict_counts.farm} / MARGINAL ${radar.verdict_counts.marginal} / SKIP ${radar.verdict_counts.skip}\n` +
+    `token radar: verdicts FARM ${radar.verdict_counts.farm} / MARGINAL ${radar.verdict_counts.marginal} / SKIP ${radar.verdict_counts.skip}; seal ${radar.seal}\n` +
     `token radar: names in code ${radar.names_in_code} of ${snapshot.protocols.length}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
